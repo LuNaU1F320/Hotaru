@@ -1,0 +1,224 @@
+import { describe, it, expect, afterAll } from 'vitest';
+import { spawn, ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+describe('Sync Server & Dual-Transport MCP E2E', () => {
+  let serverProc: ChildProcess | null = null;
+  let tmpDataDir = '';
+
+  afterAll(() => {
+    if (serverProc && !serverProc.killed) {
+      serverProc.kill();
+    }
+    if (tmpDataDir && fs.existsSync(tmpDataDir)) {
+      fs.rmSync(tmpDataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports create_milestone -> simulate_schedule_shift -> update_milestone(autoCascade) -> get_project_briefing over Stdio & Streamable HTTP', async () => {
+    tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotaru-mcp-e2e-'));
+    const port = String(14500 + Math.floor(Math.random() * 1000));
+
+    serverProc = spawn(process.execPath, ['server/sync-server.js'], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        PORT: port,
+        HOST: '127.0.0.1',
+        HORIZON_DATA_DIR: tmpDataDir
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Sync server startup timeout')), 10000);
+      serverProc?.stdout?.on('data', (chunk) => {
+        if (chunk.toString().includes('listening on')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      serverProc?.stderr?.on('data', (chunk) => {
+        const msg = chunk.toString();
+        if (msg.trim()) console.error('[sync-server stderr]', msg);
+      });
+    });
+
+    // 1. Stdio MCP Client
+    const stdioTransport = new StdioClientTransport({
+      command: process.execPath,
+      args: ['mcp/horizon-mcp-server.mjs'],
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        HORIZON_SERVER_URL: `http://127.0.0.1:${port}`
+      }
+    });
+    const stdioClient = new Client({ name: 'vitest-stdio', version: '1.0.0' });
+    await stdioClient.connect(stdioTransport);
+
+    const tools = await stdioClient.listTools();
+    expect(tools.tools).toHaveLength(9);
+
+    await stdioClient.callTool({
+      name: 'create_milestone',
+      arguments: {
+        id: 'M1',
+        title: '기획 확정',
+        owner: 'PM',
+        startDate: '2026-11-01',
+        endDate: '2026-11-05'
+      }
+    });
+    await stdioClient.callTool({
+      name: 'create_milestone',
+      arguments: {
+        id: 'M2',
+        title: '개발 착수',
+        owner: 'Dev',
+        startDate: '2026-11-06',
+        endDate: '2026-11-10',
+        predecessors: ['M1']
+      }
+    });
+
+    const simRes: any = await stdioClient.callTool({
+      name: 'simulate_schedule_shift',
+      arguments: { milestoneId: 'M1', deltaDays: 3, mode: 'move' }
+    });
+    expect(simRes.content[0].text).toContain('후행 1개 마일스톤 영향');
+
+    const updRes: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: {
+        milestoneId: 'M1',
+        startDate: '2026-11-04',
+        endDate: '2026-11-08',
+        autoCascade: true
+      }
+    });
+    expect(updRes.content[0].text).toContain('연쇄 조정 1건');
+
+    const briefRes: any = await stdioClient.callTool({
+      name: 'get_project_briefing',
+      arguments: { format: 'markdown' }
+    });
+    expect(briefRes.content[0].text).toContain('2026-11-13');
+
+    const cycleRes: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M1', predecessors: ['M2'] }
+    });
+    expect(cycleRes.isError).toBe(true);
+    expect(cycleRes.content[0].text).toContain('순환');
+
+    await stdioClient.close();
+
+    // 2. Streamable HTTP MCP Client (/mcp)
+    const httpTransport = new StreamableHTTPClientTransport(
+      new URL(`http://127.0.0.1:${port}/mcp`)
+    );
+    const httpClient = new Client({ name: 'vitest-http', version: '1.0.0' });
+    await httpClient.connect(httpTransport);
+
+    const httpTools = await httpClient.listTools();
+    expect(httpTools.tools).toHaveLength(9);
+
+    const listRes: any = await httpClient.callTool({
+      name: 'list_milestones',
+      arguments: {}
+    });
+    expect(listRes.content[0].text).toContain('2026-11-13');
+
+    await httpClient.close();
+  }, 20000);
+});
+
+describe('Server-side GitHub & Notion Bridge Helpers', () => {
+  it('syncGitHubOnServer creates issues for unlinked milestones and pushAllToNotionOnServer resolves inline child_database', async () => {
+    // @ts-expect-error Node ESM bridge core without .d.ts
+    const core: any = await import('../../../server/horizon-core.mjs');
+    const origFetch = globalThis.fetch;
+    const calls: Array<{ url: string; method: string; body?: any }> = [];
+
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const method = (init?.method || 'GET').toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url: u, method, body });
+
+      if (u.includes('api.github.com/repos/owner/repo/issues?state=all')) {
+        return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('api.github.com/repos/owner/repo/issues') && method === 'POST') {
+        return new Response(JSON.stringify({
+          number: 77,
+          html_url: 'https://github.com/owner/repo/issues/77',
+          updated_at: '2026-11-26T00:00:00Z'
+        }), { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.includes('api.notion.com/v1/databases/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') && method === 'GET') {
+        return new Response(JSON.stringify({ message: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.includes('api.notion.com/v1/pages/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee') && method === 'GET') {
+        return new Response(JSON.stringify({ id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.includes('api.notion.com/v1/blocks/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/children')) {
+        return new Response(JSON.stringify({
+          results: [{ id: '11111111-2222-3333-4444-555555555555', type: 'child_database' }]
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.includes('api.notion.com/v1/databases/11111111-2222-3333-4444-555555555555') && method === 'GET') {
+        return new Response(JSON.stringify({
+          properties: {
+            Name: { type: 'title' },
+            Date: { type: 'date' },
+            Status: { type: 'status', status: { options: [{ name: '정상' }, { name: '지연' }] } },
+            담당자: { type: 'rich_text' }
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('api.notion.com/v1/pages') && method === 'POST') {
+        return new Response(JSON.stringify({
+          id: 'page-99',
+          url: 'https://www.notion.so/page-99',
+          last_edited_time: '2026-11-26T00:00:00Z'
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.includes('api.notion.com/v1/blocks/page-99/children')) {
+        return new Response(JSON.stringify({ results: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      const ghRes = await core.syncGitHubOnServer('tok', 'owner/repo', [{
+        id: 'M1',
+        title: 'MCP Test',
+        owner: 'Hotaru',
+        status: 'on_track',
+        startDate: '2026-11-26',
+        endDate: '2026-11-28',
+        isDiamond: false,
+        predecessors: [],
+        briefing: 'Test briefing',
+        subtasks: [],
+        blockers: []
+      }]);
+      expect(ghRes.pushedCount).toBe(1);
+      expect(ghRes.mergedMilestones[0].githubIssueNumber).toBe(77);
+
+      const ntRes = await core.pushAllToNotionOnServer('ntn', 'aaaaaaaabbbbccccddddeeeeeeeeeeee', ghRes.mergedMilestones);
+      expect(ntRes.pushedCount).toBe(1);
+      expect(ntRes.updatedMilestones[0].notionPageId).toBe('page-99');
+      expect(calls.some(c => c.url.includes('/blocks/page-99/children') && c.method === 'PATCH')).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});

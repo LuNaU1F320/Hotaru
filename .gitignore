@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+
+# Build outputs & TypeScript caches
+dist/
+dist-electron/
+*.tsbuildinfo
+.vite/
+
+# Test & coverage
+coverage/
+
+# Sync server persistence, local secrets & personal data
+.horizon-sync-data/
+secrets.local.json
+*.bin
+*.snapshot.json
+
+# Tauri build outputs, bundled sidecar binaries & generated server resources
+src-tauri/target/
+src-tauri/binaries/
+src-tauri/resources/server/
+release/
+release-artifacts/
+
+# Signing keys & certificates (NEVER commit private keys)
+*.key
+*.pem
+*.pfx
+*.p12
+.tauri/
+tauri-signing*
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

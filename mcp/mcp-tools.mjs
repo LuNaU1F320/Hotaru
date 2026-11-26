@@ -1,0 +1,340 @@
+import { z } from 'zod';
+
+function okResult(text, structured) {
+  return {
+    content: [{ type: 'text', text: structured ? `${text}\n\n\`\`\`json\n${JSON.stringify(structured, null, 2)}\n\`\`\`` : text }]
+  };
+}
+
+function errResult(message) {
+  return {
+    isError: true,
+    content: [{ type: 'text', text: message }]
+  };
+}
+
+/**
+ * Registers the 9 Model-Agnostic MCP Tools and 2 MCP Resources on any McpServer instance.
+ * `backend` abstracts either direct in-process Y.Doc access (Streamable HTTP) or HTTP client calls (Stdio).
+ */
+export function registerHorizonMcpTools(server, backend) {
+  // Resource 1: Current Briefing
+  server.registerResource(
+    'current-briefing',
+    'horizon://briefing/current',
+    {
+      title: 'Current Project Briefing',
+      description: '현재 프로젝트의 전체 일정, Critical Path, 블로커 및 우선 작업 요약 브리핑',
+      mimeType: 'text/markdown'
+    },
+    async (uri) => {
+      const markdown = await backend.getBriefingMarkdown();
+      return {
+        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: markdown }]
+      };
+    }
+  );
+
+  // Resource 2: All Milestones
+  server.registerResource(
+    'all-milestones',
+    'horizon://milestones/all',
+    {
+      title: 'All Project Milestones',
+      description: '프로젝트의 전체 마일스톤 JSON 데이터',
+      mimeType: 'application/json'
+    },
+    async (uri) => {
+      const milestones = await backend.listMilestones();
+      return {
+        contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(milestones, null, 2) }]
+      };
+    }
+  );
+
+  // 1. get_project_briefing
+  server.registerTool(
+    'get_project_briefing',
+    {
+      title: 'Get Project Briefing',
+      description: '프로젝트 전체 요약 브리핑(Critical Path, 미해결 블로커, 금주 마감, 우선 작업 큐) 또는 특정 마일스톤 상세 브리핑을 조회합니다. 작업 시작 시 가장 먼저 호출하세요.',
+      inputSchema: {
+        milestoneId: z.string().optional().describe('특정 마일스톤 ID (예: "M1"). 생략 시 프로젝트 전체 브리핑 반환'),
+        format: z.enum(['markdown', 'json']).optional().default('markdown').describe('출력 형식')
+      }
+    },
+    async ({ milestoneId, format }) => {
+      try {
+        if (milestoneId) {
+          const milestones = await backend.listMilestones();
+          const m = milestones.find(item => item.id === milestoneId);
+          if (!m) {
+            return errResult(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 사용 가능한 ID: ${milestones.map(x => x.id).join(', ') || '없음'}`);
+          }
+          if (format === 'json') return okResult(JSON.stringify(m, null, 2));
+          const md = [
+            `# [${m.id}] ${m.title}`,
+            `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status}`,
+            `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
+            m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
+            `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
+            ...(m.subtasks || []).map(s => `- [${s.done ? 'x' : ' '}] (${s.id}) ${s.title}`),
+            `\n## ⚠️ 블로커 (${(m.blockers || []).filter(b => !b.resolved).length} 미해결)`,
+            ...(m.blockers || []).map(b => `- [${b.resolved ? '해결' : b.tag}] (${b.id}) ${b.category}: ${b.message} (@${b.mention})`)
+          ].filter(Boolean).join('\n');
+          return okResult(md);
+        }
+
+        if (format === 'json') {
+          const milestones = await backend.listMilestones();
+          return okResult(JSON.stringify({ count: milestones.length, milestones }, null, 2));
+        }
+        const markdown = await backend.getBriefingMarkdown();
+        return okResult(markdown);
+      } catch (err) {
+        return errResult(`브리핑 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 2. list_milestones
+  server.registerTool(
+    'list_milestones',
+    {
+      title: 'List Milestones',
+      description: '상태, 담당자, 활성 블로커 여부, 마감 기간으로 마일스톤을 필터링하여 조회합니다.',
+      inputSchema: {
+        status: z.enum(['on_track', 'at_risk', 'delayed']).optional().describe('상태 필터'),
+        owner: z.string().optional().describe('담당자 이름(부분 일치)'),
+        hasActiveBlocker: z.boolean().optional().describe('미해결 블로커 존재 여부'),
+        dueBefore: z.string().optional().describe('종료일 상한 (YYYY-MM-DD)'),
+        dueAfter: z.string().optional().describe('시작일 하한 (YYYY-MM-DD)')
+      }
+    },
+    async (filters) => {
+      try {
+        let items = await backend.listMilestones();
+        if (filters.status) items = items.filter(m => m.status === filters.status);
+        if (filters.owner) {
+          const q = filters.owner.toLowerCase();
+          items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+        }
+        if (filters.hasActiveBlocker !== undefined) {
+          items = items.filter(m => {
+            const active = (m.blockers || []).some(b => !b.resolved && b.tag === '블로커 발생');
+            return filters.hasActiveBlocker ? active : !active;
+          });
+        }
+        if (filters.dueBefore) items = items.filter(m => m.endDate <= filters.dueBefore);
+        if (filters.dueAfter) items = items.filter(m => m.startDate >= filters.dueAfter);
+        return okResult(`조회된 마일스톤 ${items.length}개`, items);
+      } catch (err) {
+        return errResult(`마일스톤 목록 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 3. create_milestone
+  server.registerTool(
+    'create_milestone',
+    {
+      title: 'Create Milestone',
+      description: '새 마일스톤을 생성합니다. 선행 작업(predecessors) 지정 시 순환 의존성을 검증하며, 선택적으로 GitHub/Notion에 즉시 반영할 수 있습니다.',
+      inputSchema: {
+        id: z.string().optional().describe('직접 지정할 ID (예: "M7"). 생략 시 자동 채번'),
+        title: z.string().min(1).describe('마일스톤 제목'),
+        owner: z.string().optional().default('미지정').describe('담당자'),
+        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('시작일 (YYYY-MM-DD)'),
+        endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('종료일 (YYYY-MM-DD)'),
+        status: z.enum(['on_track', 'at_risk', 'delayed']).optional().default('on_track'),
+        isDiamond: z.boolean().optional().default(false),
+        predecessors: z.array(z.string()).optional().default([]),
+        briefing: z.string().optional().default('').describe('작업 브리핑 및 핵심 목표'),
+        syncToGitHub: z.boolean().optional().default(false),
+        syncToNotion: z.boolean().optional().default(false)
+      }
+    },
+    async (args) => {
+      try {
+        if (args.startDate > args.endDate) {
+          return errResult(`날짜 오류: startDate(${args.startDate})가 endDate(${args.endDate})보다 늦습니다. endDate를 ${args.startDate} 이후로 수정하세요.`);
+        }
+        const created = await backend.createMilestone(args);
+        const notes = [];
+        if (created.githubIssueNumber) notes.push(`GitHub #${created.githubIssueNumber}`);
+        if (created.notionPageId) notes.push(`Notion 연동됨`);
+        if (Array.isArray(created.syncWarnings) && created.syncWarnings.length > 0) {
+          notes.push(`주의: ${created.syncWarnings.join('; ')}`);
+        }
+        const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+        return okResult(`마일스톤 [${created.id}] '${created.title}' 생성 완료${suffix}.`, created);
+      } catch (err) {
+        return errResult(err.message);
+      }
+    }
+  );
+
+  // 4. simulate_schedule_shift
+  server.registerTool(
+    'simulate_schedule_shift',
+    {
+      title: 'Simulate Schedule Shift',
+      description: '실제 데이터를 변경하지 않고 특정 마일스톤을 deltaDays만큼 이동/리사이즈했을 때 후행 마일스톤의 연쇄 지연(cascadeEngine) 영향도를 Dry-Run으로 미리 계산합니다.',
+      inputSchema: {
+        milestoneId: z.string().describe('기준 마일스톤 ID (예: "M2")'),
+        deltaDays: z.number().int().describe('이동 일수 (양수=연기, 음수=앞당김)'),
+        mode: z.enum(['move', 'resize']).optional().default('move')
+      }
+    },
+    async ({ milestoneId, deltaDays, mode }) => {
+      try {
+        const sim = await backend.simulateShift(milestoneId, deltaDays, mode);
+        return okResult(
+          `Dry-Run 시뮬레이션: [${milestoneId}] ${deltaDays >= 0 ? `+${deltaDays}` : deltaDays}일(${mode}) 시 후행 ${Object.keys(sim.cascadeEffects).length}개 마일스톤 영향.`,
+          sim
+        );
+      } catch (err) {
+        return errResult(err.message);
+      }
+    }
+  );
+
+  // 5. update_milestone
+  server.registerTool(
+    'update_milestone',
+    {
+      title: 'Update Milestone',
+      description: '마일스톤의 일정, 상태, 담당자, 브리핑, 선행 의존성을 수정합니다. autoCascade=true이면 후행 일정도 자동 연쇄 조정됩니다.',
+      inputSchema: {
+        milestoneId: z.string().describe('대상 마일스톤 ID (예: "M2")'),
+        title: z.string().optional(),
+        owner: z.string().optional(),
+        status: z.enum(['on_track', 'at_risk', 'delayed']).optional(),
+        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        briefing: z.string().optional(),
+        predecessors: z.array(z.string()).optional(),
+        autoCascade: z.boolean().optional().default(true)
+      }
+    },
+    async ({ milestoneId, ...patch }) => {
+      try {
+        if (patch.startDate && patch.endDate && patch.startDate > patch.endDate) {
+          return errResult(`날짜 오류: startDate(${patch.startDate})가 endDate(${patch.endDate})보다 늦습니다.`);
+        }
+        const res = await backend.updateMilestone(milestoneId, patch);
+        return okResult(
+          `[${milestoneId}] 수정 완료 (연쇄 조정 ${Object.keys(res.cascadeEffects || {}).length}건).`,
+          res
+        );
+      } catch (err) {
+        return errResult(err.message);
+      }
+    }
+  );
+
+  // 6. manage_subtasks
+  server.registerTool(
+    'manage_subtasks',
+    {
+      title: 'Manage Subtasks',
+      description: '마일스톤의 체크리스트(서브태스크)를 추가, 완료 토글, 또는 삭제합니다.',
+      inputSchema: {
+        milestoneId: z.string(),
+        action: z.enum(['add', 'toggle', 'delete']),
+        subtaskId: z.string().optional().describe('toggle/delete 시 대상 subtask ID'),
+        title: z.string().optional().describe('add 시 새 서브태스크 제목'),
+        done: z.boolean().optional().describe('toggle 시 완료 여부')
+      }
+    },
+    async (args) => {
+      try {
+        const updated = await backend.manageSubtask(args);
+        return okResult(`[${args.milestoneId}] 서브태스크 ${args.action} 완료.`, updated.subtasks);
+      } catch (err) {
+        return errResult(err.message);
+      }
+    }
+  );
+
+  // 7. manage_blockers
+  server.registerTool(
+    'manage_blockers',
+    {
+      title: 'Manage Blockers',
+      description: '마일스톤에 블로커/이슈를 등록하거나 기존 블로커를 해결 처리합니다.',
+      inputSchema: {
+        milestoneId: z.string(),
+        action: z.enum(['add', 'resolve']),
+        blockerId: z.string().optional().describe('resolve 시 대상 blocker ID'),
+        tag: z.enum(['진행 중', '블로커 발생', '검토 대기']).optional().default('블로커 발생'),
+        category: z.string().optional().default('일정/의존성'),
+        mention: z.string().optional().default('PM'),
+        author: z.string().optional().default('AI Agent'),
+        message: z.string().optional().describe('add 시 블로커 상세 내용')
+      }
+    },
+    async (args) => {
+      try {
+        const updated = await backend.manageBlocker(args);
+        return okResult(`[${args.milestoneId}] 블로커 ${args.action} 완료.`, updated.blockers);
+      } catch (err) {
+        return errResult(err.message);
+      }
+    }
+  );
+
+  // 8. sync_github
+  server.registerTool(
+    'sync_github',
+    {
+      title: 'Sync GitHub Bidirectional',
+      description: 'GitHub Issues 변경 사항을 먼저 점검(preview)하거나 가져오기(pull)·올리기(push)·양방향(bidirectional) 동기화를 수행합니다.',
+      inputSchema: {
+        mode: z.enum(['preview', 'pull', 'push', 'bidirectional']).optional().default('preview'),
+        selectedIds: z.array(z.string()).optional().describe('pull/push 시 선택할 마일스톤 ID 목록 (생략 시 전체 변경분)'),
+        policy: z.enum(['latest', 'app', 'remote']).optional().default('latest'),
+        pushLocalChanges: z.boolean().optional().default(true)
+      }
+    },
+    async ({ mode, selectedIds, policy, pushLocalChanges }) => {
+      try {
+        const res = await backend.syncGitHub({ mode, selectedIds, policy, pushLocalChanges });
+        if (mode === 'preview') {
+          return okResult(
+            `GitHub 변경 점검: 가져오기 ${res.summary.pullCount}건, 올리기 ${res.summary.pushCount}건, 충돌 ${res.summary.conflictCount}건.`,
+            res
+          );
+        }
+        return okResult(
+          `GitHub '${mode}' 동기화 완료: +${res.importedCount || 0} 신규, ${res.updatedCount || 0} 업데이트, ${res.pushedCount || 0} Push.`,
+          res
+        );
+      } catch (err) {
+        return errResult(`GitHub 동기화 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 9. sync_notion
+  server.registerTool(
+    'sync_notion',
+    {
+      title: 'Sync Notion With Validation Gate',
+      description: 'Notion DB 변경 사항을 먼저 점검(preview_pull: 가져오기/올리기 변경분·검증)한 뒤, apply_pull(가져오기) 또는 push_app(올리기)를 선택 실행합니다.',
+      inputSchema: {
+        mode: z.enum(['preview_pull', 'apply_pull', 'push_app']),
+        selectedIds: z.array(z.string()).optional().describe('apply_pull 또는 push_app 시 반영할 마일스톤 ID 목록'),
+        policy: z.enum(['latest', 'app', 'remote']).optional().default('latest')
+      }
+    },
+    async ({ mode, selectedIds, policy }) => {
+      try {
+        const res = await backend.syncNotion({ mode, selectedIds, policy });
+        return okResult(`Notion '${mode}' 실행 완료.`, res);
+      } catch (err) {
+        return errResult(`Notion 동기화 실패: ${err.message}`);
+      }
+    }
+  );
+}

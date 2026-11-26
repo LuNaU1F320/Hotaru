@@ -1,0 +1,104 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.0.1)"
+        required: true
+        default: "v1.0.1"
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_MIRROR_TOKEN: ${{ secrets.RELEASE_MIRROR_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify TypeScript, Vite build, and tests
+        run: |
+          npm run build
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Generate NSIS assets & bundle Sync/MCP servers
+        run: |
+          npm run nsis:assets
+          npm run bundle:server
+
+      - name: Build & sign Tauri NSIS installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.event.inputs.tag_name || github.ref_name }}
+          releaseName: "Hotaru ${{ github.event.inputs.tag_name || github.ref_name }}"
+          releaseBody: "Hotaru Windows NSIS 설치 패키지 및 자동 업데이트 아티팩트"
+          releaseDraft: true
+          prerelease: false
+          args: --bundles nsis
+
+      # `secrets` cannot be referenced in a step-level `if`, so expose it via job env first.
+      - name: Mirror release artifacts to public release repo
+        if: ${{ env.RELEASE_MIRROR_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ env.RELEASE_MIRROR_TOKEN }}
+          MIRROR_REPO: "LuNaU1F320/hotaru-releases"
+          TAG_NAME: ${{ github.event.inputs.tag_name || github.ref_name }}
+        shell: pwsh
+        run: |
+          $bundleDir = "src-tauri/target/release/bundle/nsis"
+          $exe = Get-ChildItem "$bundleDir/*-setup.exe" | Select-Object -First 1
+          $sig = Get-ChildItem "$bundleDir/*-setup.exe.sig" | Select-Object -First 1
+          if (-not $exe -or -not $sig) { throw "NSIS installer or signature not found." }
+
+          $version = $TAG_NAME.TrimStart('v')
+          $sigContent = Get-Content $sig.FullName -Raw
+          $downloadUrl = "https://github.com/$env:MIRROR_REPO/releases/download/$TAG_NAME/$($exe.Name)"
+
+          $latest = @{
+            version = $version
+            notes = "Hotaru $TAG_NAME 업데이트"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = @{
+              "windows-x86_64" = @{
+                signature = $sigContent.Trim()
+                url = $downloadUrl
+              }
+            }
+          } | ConvertTo-Json -Depth 4
+
+          $latestPath = Join-Path $bundleDir "latest.json"
+          [System.IO.File]::WriteAllText($latestPath, $latest)
+
+          gh release create $TAG_NAME $exe.FullName $sig.FullName $latestPath `
+            --repo $env:MIRROR_REPO `
+            --title "Hotaru $TAG_NAME" `
+            --notes "Hotaru $TAG_NAME Windows Release"

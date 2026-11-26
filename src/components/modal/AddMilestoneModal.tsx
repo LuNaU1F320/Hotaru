@@ -1,0 +1,196 @@
+import React, { useState } from 'react';
+import { useMilestoneStore } from '../../store/useMilestoneStore';
+import { Milestone } from '../../types/milestone';
+import { MILESTONE_CATEGORIES } from '../../utils/milestoneFilters';
+import { getTodayStr, addDays } from '../../engine/dateUtils';
+import { X } from 'lucide-react';
+
+interface AddMilestoneModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, onClose }) => {
+  const { milestones, currentProject, addMilestone } = useMilestoneStore();
+  const members = currentProject?.members || [];
+
+  const today = getTodayStr();
+  const [title, setTitle] = useState('');
+  const [owner, setOwner] = useState(members[0]?.name || '나');
+  const [category, setCategory] = useState<string>(MILESTONE_CATEGORIES[0]);
+  const [pred, setPred] = useState('');
+  const [startDate, setStartDate] = useState(today);
+  const [endDate, setEndDate] = useState(addDays(today, 5));
+  const [isDiamond, setIsDiamond] = useState(false);
+  const [briefing, setBriefing] = useState('');
+
+  if (!isOpen) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !startDate || !endDate) return;
+
+    const maxNum = milestones.reduce((max, m) => {
+      const num = parseInt(m.id.replace(/\D/g, ''), 10);
+      return isNaN(num) ? max : Math.max(max, num);
+    }, 0);
+    const newId = `M${maxNum + 1}`;
+
+    const newMilestone: Milestone = {
+      id: newId,
+      title: title.trim(),
+      owner,
+      category,
+      status: 'on_track',
+      startDate,
+      endDate: isDiamond ? startDate : endDate,
+      isDiamond,
+      predecessors: pred ? [pred] : [],
+      briefing: briefing.trim(),
+      subtasks: [{ id: 't-' + Date.now(), title: '세부 실행 계획 수립', done: false }],
+      blockers: [],
+      updatedAt: new Date().toISOString()
+    };
+
+    addMilestone(newMilestone, pred || undefined);
+    setTitle('');
+    setBriefing('');
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs select-none">
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+          <h3 className="text-sm font-bold text-slate-900">새 마일스톤 추가</h3>
+          <button
+            onClick={onClose}
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">마일스톤 제목</label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="예: 결제 게이트웨이 연동 테스트 완료"
+              className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="min-w-0">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">담당자</label>
+              <select
+                value={owner}
+                onChange={(e) => setOwner(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              >
+                {members.map(tm => (
+                  <option key={tm.name} value={tm.name}>
+                    {tm.name}
+                  </option>
+                ))}
+                {members.length === 0 && <option value="나">나</option>}
+              </select>
+            </div>
+            <div className="min-w-0">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">기능</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              >
+                {MILESTONE_CATEGORIES.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+            <div className="min-w-0">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">선행 작업</label>
+              <select
+                value={pred}
+                onChange={(e) => setPred(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              >
+                <option value="">없음</option>
+                {milestones.map(m => (
+                  <option key={m.id} value={m.id}>
+                    [{m.id}] {m.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">시작일</label>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">종료일</label>
+              <input
+                type="date"
+                required
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isDiamond}
+              onChange={(e) => setIsDiamond(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            주요 기점(다이아몬드 마커)으로 표시
+          </label>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">작업 브리핑</label>
+            <textarea
+              rows={2}
+              value={briefing}
+              onChange={(e) => setBriefing(e.target.value)}
+              placeholder="목표 및 완료 기준..."
+              className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 resize-none"
+            />
+          </div>
+
+          <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors"
+            >
+              취소
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition-colors"
+            >
+              추가하기
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

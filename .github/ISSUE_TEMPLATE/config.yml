@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Hotaru 프로젝트 문서
+    url: https://github.com/LuNaU1F320/Hotaru
+    about: Hotaru(Tauri + CRDT + GitHub/Notion + MCP) 저장소로 이동합니다.

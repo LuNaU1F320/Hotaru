@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: #F8FAFC;
+    color: #0F172A;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Custom sleek scrollbar */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #F1F5F9;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #CBD5E1;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #94A3B8;
+  }
+}
+
+/* Animated cascade arrow */
+@keyframes dashFlow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.cascade-edge-anim {
+  stroke-dasharray: 5 3;
+  animation: dashFlow 0.7s linear infinite;
+}
+
+/* Subtle pulse for cascaded milestones */
+@keyframes cascadeGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.35), 0 4px 10px rgba(244, 63, 94, 0.15);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(244, 63, 94, 0.2), 0 4px 14px rgba(244, 63, 94, 0.25);
+  }
+}
+
+.cascade-highlight {
+  animation: cascadeGlow 2s ease-in-out infinite;
+}
+
+/* Prevent text selection during timeline drag */
+.dragging-active {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
+
+/* Rendered plan markdown (drawer plan documents) */
+.plan-markdown {
+  font-size: 12px;
+  line-height: 1.65;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+.plan-markdown > :first-child { margin-top: 0; }
+.plan-markdown > :last-child { margin-bottom: 0; }
+.plan-markdown h1,
+.plan-markdown h2,
+.plan-markdown h3,
+.plan-markdown h4 {
+  color: #0F172A;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 1.1em 0 0.45em;
+}
+.plan-markdown h1 { font-size: 15px; }
+.plan-markdown h2 { font-size: 14px; padding-bottom: 0.25em; border-bottom: 1px solid #E2E8F0; }
+.plan-markdown h3 { font-size: 13px; }
+.plan-markdown h4 { font-size: 12px; }
+.plan-markdown p,
+.plan-markdown ul,
+.plan-markdown ol,
+.plan-markdown blockquote,
+.plan-markdown pre,
+.plan-markdown table { margin: 0.55em 0; }
+.plan-markdown ul { list-style: disc; padding-left: 1.4em; }
+.plan-markdown ol { list-style: decimal; padding-left: 1.4em; }
+.plan-markdown li { margin: 0.15em 0; }
+.plan-markdown li > ul,
+.plan-markdown li > ol { margin: 0.15em 0; }
+.plan-markdown ul.contains-task-list { list-style: none; padding-left: 0.2em; }
+.plan-markdown li.task-list-item input[type='checkbox'] { margin-right: 0.45em; vertical-align: -1px; accent-color: #059669; }
+.plan-markdown a { color: #4F46E5; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.plan-markdown .plan-markdown-link-local { color: #4F46E5; }
+.plan-markdown .plan-markdown-image {
+  display: inline-block;
+  padding: 0 0.4em;
+  border: 1px dashed #CBD5E1;
+  border-radius: 4px;
+  color: #64748B;
+}
+.plan-markdown strong { color: #0F172A; font-weight: 700; }
+.plan-markdown blockquote { padding-left: 0.8em; border-left: 3px solid #CBD5E1; color: #64748B; }
+.plan-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: #EEF2F7;
+}
+.plan-markdown pre {
+  padding: 0.7em 0.85em;
+  border-radius: 8px;
+  background: #0F172A;
+  color: #E2E8F0;
+  overflow-x: auto;
+}
+.plan-markdown pre code { padding: 0; background: transparent; color: inherit; }
+.plan-markdown hr { margin: 1em 0; border: 0; border-top: 1px solid #E2E8F0; }
+.plan-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.plan-markdown th,
+.plan-markdown td { padding: 0.3em 0.6em; border: 1px solid #E2E8F0; text-align: left; }
+.plan-markdown th { background: #F1F5F9; font-weight: 700; color: #0F172A; }

@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "hotaru-local": {
+      "command": "hotaru-node.exe",
+      "args": ["<HOTARU_INSTALL_DIR>/resources/server/horizon-mcp-server.cjs"],
+      "env": {
+        "HORIZON_SERVER_URL": "http://127.0.0.1:38124"
+      }
+    },
+    "hotaru-tailscale-remote": {
+      "type": "streamable-http",
+      "url": "http://100.x.y.z:38124/mcp",
+      "headers": {
+        "Authorization": "Bearer OPTIONAL_SYNC_API_TOKEN"
+      }
+    }
+  }
+}

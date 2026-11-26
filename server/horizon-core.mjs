@@ -1,0 +1,1399 @@
+/**
+ * Hotaru Shared Core Engine (Node ESM)
+ * Used by server/sync-server.js and mcp/horizon-mcp-server.mjs so Node runtime
+ * never depends on a TypeScript build step.
+ */
+
+export function getTodayStr() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function parseDateMs(str) {
+  const [y, m, d] = String(str).split('-').map(Number);
+  return Date.UTC(y, m - 1, d);
+}
+
+export function formatDateMs(ms) {
+  const dt = new Date(ms);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDays(dateStr, days) {
+  return formatDateMs(parseDateMs(dateStr) + days * 86400000);
+}
+
+export function diffDays(dateA, dateB) {
+  return Math.round((parseDateMs(dateB) - parseDateMs(dateA)) / 86400000);
+}
+
+export function buildSuccessorsMap(milestones) {
+  const map = {};
+  for (const m of milestones) map[m.id] = [];
+  for (const m of milestones) {
+    for (const pId of m.predecessors || []) {
+      if (map[pId]) map[pId].push(m.id);
+    }
+  }
+  return map;
+}
+
+/**
+ * Returns null if acyclic, or an array representing the cycle path if adding (candidatePredId -> targetId) creates a cycle.
+ */
+export function findCyclePath(milestones, targetId, candidatePredId) {
+  if (targetId === candidatePredId) return [targetId, targetId];
+  const succMap = buildSuccessorsMap(milestones);
+  const visited = new Set();
+  const stack = [[targetId, [targetId]]];
+
+  while (stack.length > 0) {
+    const [curr, path] = stack.pop();
+    if (curr === candidatePredId) {
+      return [...path, targetId];
+    }
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    for (const next of succMap[curr] || []) {
+      stack.push([next, [...path, next]]);
+    }
+  }
+  return null;
+}
+
+export function wouldCreateCycle(milestones, targetId, candidatePredId) {
+  return findCyclePath(milestones, targetId, candidatePredId) !== null;
+}
+
+export function propagateCascade(milestones, sourceIds, preChangeDates) {
+  const byId = {};
+  milestones.forEach(m => { byId[m.id] = m; });
+  const succMap = buildSuccessorsMap(milestones);
+  const queue = [...sourceIds];
+  const cascadeEffects = {};
+  let iterations = 0;
+  const maxIterations = milestones.length * milestones.length + 50;
+
+  while (queue.length > 0 && iterations < maxIterations) {
+    iterations++;
+    const currId = queue.shift();
+    const curr = byId[currId];
+    if (!curr) continue;
+
+    for (const succId of succMap[currId] || []) {
+      const succ = byId[succId];
+      if (!succ) continue;
+      const requiredStart = addDays(curr.endDate, 1);
+      if (diffDays(succ.startDate, requiredStart) > 0) {
+        const duration = Math.max(0, diffDays(succ.startDate, succ.endDate));
+        succ.startDate = requiredStart;
+        succ.endDate = succ.isDiamond ? requiredStart : addDays(requiredStart, duration);
+        const origStart = preChangeDates[succId] ? preChangeDates[succId].startDate : succ.startDate;
+        const totalDelta = diffDays(origStart, succ.startDate);
+        if (totalDelta > 0) {
+          cascadeEffects[succId] = { delta: totalDelta, fromId: currId };
+        }
+        queue.push(succId);
+      }
+    }
+  }
+  return cascadeEffects;
+}
+
+export function deterministicHash(input) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+export function computeSubtasksHash(subtasks) {
+  const normalized = (subtasks || []).map(st => ({
+    title: String(st.title || '').trim(),
+    done: Boolean(st.done)
+  }));
+  return deterministicHash(JSON.stringify(normalized));
+}
+
+export function computeMilestoneSyncHash(m) {
+  const normalized = {
+    title: (m.title || '').trim(),
+    owner: (m.owner || '').trim(),
+    status: m.status,
+    startDate: m.startDate,
+    endDate: m.endDate,
+    isDiamond: Boolean(m.isDiamond),
+    predecessors: [...(m.predecessors || [])].sort(),
+    briefing: (m.briefing || '').trim(),
+    subtasks: (m.subtasks || []).map(s => ({ title: s.title.trim(), done: Boolean(s.done) })),
+    blockers: (m.blockers || []).map(b => ({
+      tag: b.tag,
+      category: b.category,
+      message: b.message.trim(),
+      resolved: Boolean(b.resolved)
+    }))
+  };
+  return deterministicHash(JSON.stringify(normalized));
+}
+
+export function createBaseSnapshot(m) {
+  return {
+    title: (m.title || '').trim(),
+    startDate: m.startDate,
+    endDate: m.endDate,
+    status: m.status,
+    owner: (m.owner || '').trim(),
+    briefing: (m.briefing || '').trim(),
+    subtasksHash: computeSubtasksHash(m.subtasks || [])
+  };
+}
+
+export function serializeHorizonMeta(m) {
+  const payload = {
+    id: m.id,
+    startDate: m.startDate,
+    endDate: m.endDate,
+    status: m.status,
+    owner: m.owner,
+    isDiamond: Boolean(m.isDiamond),
+    predecessors: m.predecessors || [],
+    ...(m.updatedAt ? { updatedAt: m.updatedAt } : {}),
+    ...(m.notionPageId ? { notionPageId: m.notionPageId } : {})
+  };
+  return `<!-- horizon-meta\n${JSON.stringify(payload, null, 2)}\n-->`;
+}
+
+export function parseHorizonMeta(body) {
+  if (!body) return null;
+  const match = body.match(/<!--\s*horizon-meta\s*([\s\S]*?)-->/i);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[1].trim());
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractBriefingFromMarkdown(body) {
+  if (!body) return '';
+  const withoutMeta = body.replace(/<!--\s*horizon-meta[\s\S]*?-->/gi, '').trim();
+  if (!withoutMeta) return '';
+  const header = '### 📝 작업 브리핑';
+  const idx = withoutMeta.indexOf(header);
+  if (idx !== -1) {
+    const after = withoutMeta.slice(idx + header.length).trim();
+    const next = after.search(/\n###\s+/);
+    return (next !== -1 ? after.slice(0, next) : after).trim();
+  }
+  return withoutMeta
+    .split('\n')
+    .filter(line => {
+      const t = line.trim();
+      return !/^[-*]\s+\[[ xX]\]\s+/.test(t) && !/^\*Synced from (Hotaru|Project Horizon)\*$/i.test(t);
+    })
+    .join('\n')
+    .trim();
+}
+
+export function formatGitHubIssueBody(m, allMilestones = [], resolvedAssignee) {
+  const parts = [];
+  if (m.briefing && m.briefing.trim()) {
+    parts.push(`### 📝 작업 브리핑\n${m.briefing.trim()}`);
+  }
+  const predNames = (m.predecessors || []).map(pid => {
+    const found = allMilestones.find(item => item.id === pid);
+    return found ? `${pid} (${found.title})` : pid;
+  });
+  const ghUser = String(resolvedAssignee || m.githubAssignee || '').trim();
+  const ownerDisplay = ghUser ? `@${ghUser}` : m.owner;
+  const sched = [
+    '### 📅 마일스톤 일정',
+    `- **ID**: \`${m.id}\``,
+    `- **기간**: ${m.startDate} ~ ${m.endDate}`,
+    `- **담당자**: ${ownerDisplay}`,
+    `- **상태**: ${m.status}`
+  ];
+  if (predNames.length > 0) sched.push(`- **선행 작업**: ${predNames.join(', ')}`);
+  parts.push(sched.join('\n'));
+
+  if (m.subtasks?.length > 0) {
+    parts.push(
+      ['### ✅ 체크리스트', ...m.subtasks.map(st => `- [${st.done ? 'x' : ' '}] ${st.title}`)].join('\n')
+    );
+  }
+  if (m.blockers?.length > 0) {
+    parts.push(
+      [
+        '### ⚠️ 블로커 목록',
+        ...m.blockers.map(b => `- [${b.resolved ? '해결됨' : '진행중'}] **${b.category}**: ${b.message} (${b.mention})`)
+      ].join('\n')
+    );
+  }
+  parts.push(serializeHorizonMeta(m));
+  return parts.join('\n\n');
+}
+
+export function generateProjectBriefingMarkdown(projectName, milestones, targetLaunchDate) {
+  const today = getTodayStr();
+  const total = milestones.length;
+  let totalSub = 0;
+  let doneSub = 0;
+  const activeBlockers = [];
+
+  for (const m of milestones) {
+    totalSub += (m.subtasks || []).length;
+    doneSub += (m.subtasks || []).filter(s => s.done).length;
+    for (const b of m.blockers || []) {
+      if (!b.resolved && b.tag === '블로커 발생') {
+        activeBlockers.push({ milestoneId: m.id, title: m.title, ...b });
+      }
+    }
+  }
+
+  const pct = totalSub > 0 ? Math.round((doneSub / totalSub) * 100) : 0;
+  const delayed = milestones.filter(m => m.status === 'delayed');
+  const atRisk = milestones.filter(m => m.status === 'at_risk');
+  const maxEnd = total > 0
+    ? milestones.reduce((max, m) => (m.endDate > max ? m.endDate : max), milestones[0].endDate)
+    : today;
+
+  const dueThisWeek = milestones.filter(m => {
+    const d = diffDays(today, m.endDate);
+    return d >= 0 && d <= 7;
+  });
+
+  const lines = [
+    `# Project Briefing: ${projectName}`,
+    `- **기준일**: ${today}${targetLaunchDate ? ` | **목표 출시일**: ${targetLaunchDate}` : ''} | **예상 완료일**: ${maxEnd}`,
+    `- **전체 마일스톤**: ${total}개 | **서브태스크 진척률**: ${pct}% (${doneSub}/${totalSub})`,
+    `- **상태 요약**: 정상 ${total - delayed.length - atRisk.length} / 주의 ${atRisk.length} / 지연 ${delayed.length}`,
+    ''
+  ];
+
+  if (activeBlockers.length > 0) {
+    lines.push('## 🚨 미해결 블로커');
+    for (const b of activeBlockers.slice(0, 6)) {
+      lines.push(`- **[${b.milestoneId}] ${b.title}** (${b.category}, @${b.mention}): ${b.message}`);
+    }
+    lines.push('');
+  }
+
+  if (dueThisWeek.length > 0) {
+    lines.push('## 📅 금주 마감 (7일 이내)');
+    for (const m of dueThisWeek) {
+      lines.push(`- **[${m.id}] ${m.title}** (~${m.endDate}, 담당: ${m.owner}, 상태: ${m.status})`);
+    }
+    lines.push('');
+  }
+
+  const priorityQueue = milestones
+    .filter(m => m.status !== 'on_track' || (m.subtasks || []).some(s => !s.done))
+    .sort((a, b) => {
+      const score = x => (x.status === 'delayed' ? 0 : x.status === 'at_risk' ? 1 : 2);
+      return score(a) - score(b) || a.endDate.localeCompare(b.endDate);
+    })
+    .slice(0, 5);
+
+  if (priorityQueue.length > 0) {
+    lines.push('## ⚡ 우선 작업 큐');
+    for (const m of priorityQueue) {
+      lines.push(`1. [${m.id}] ${m.title} (${m.status}, 마감 ${m.endDate}, 담당 ${m.owner})`);
+    }
+  }
+
+  return lines.join('\n').trim();
+}
+
+export function mergeFieldsThreeWay(base, appItem, remotePatch, policy = 'latest') {
+  const conflicts = [];
+  const changedFieldsFromRemote = [];
+  const changedFieldsFromApp = [];
+  const merged = {
+    ...appItem,
+    subtasks: [...(appItem.subtasks || [])],
+    blockers: [...(appItem.blockers || [])],
+    predecessors: [...(appItem.predecessors || [])]
+  };
+  const baseline = base || createBaseSnapshot(appItem);
+
+  const resolveConflict = (field, appVal, remoteVal) => {
+    conflicts.push(field);
+    if (policy === 'app') return appVal;
+    if (policy === 'remote') return remoteVal;
+    const appTime = appItem.updatedAt ? Date.parse(appItem.updatedAt) : 0;
+    const remoteTime = remotePatch.updatedAt ? Date.parse(remotePatch.updatedAt) : 0;
+    return remoteTime >= appTime ? remoteVal : appVal;
+  };
+
+  for (const field of ['title', 'startDate', 'endDate', 'status', 'owner', 'briefing']) {
+    if (remotePatch[field] === undefined) continue;
+    const baseVal = baseline[field] ?? '';
+    const appVal = appItem[field] ?? '';
+    const remVal = remotePatch[field] ?? '';
+    const appChanged = appVal !== baseVal;
+    const remChanged = remVal !== baseVal;
+    if (appChanged) changedFieldsFromApp.push(field);
+    if (remChanged) changedFieldsFromRemote.push(field);
+    if (remChanged && !appChanged) merged[field] = remVal;
+    else if (remChanged && appChanged && remVal !== appVal) {
+      merged[field] = resolveConflict(field, appVal, remVal);
+    }
+  }
+
+  if (remotePatch.subtasks !== undefined) {
+    const appH = computeSubtasksHash(appItem.subtasks || []);
+    const remH = computeSubtasksHash(remotePatch.subtasks);
+    const appChanged = appH !== baseline.subtasksHash;
+    const remChanged = remH !== baseline.subtasksHash;
+    if (appChanged) changedFieldsFromApp.push('subtasks');
+    if (remChanged) changedFieldsFromRemote.push('subtasks');
+    if (remChanged && !appChanged) merged.subtasks = remotePatch.subtasks;
+    else if (remChanged && appChanged && remH !== appH) {
+      merged.subtasks = resolveConflict('subtasks', appItem.subtasks, remotePatch.subtasks);
+    }
+  }
+
+  return { merged, conflicts, changedFieldsFromRemote, changedFieldsFromApp };
+}
+
+// --- Node HTTP Fetch + GitHub & Notion Bridge Helpers ---
+
+async function nodeFetchJson(url, options = {}) {
+  const res = await fetch(url, options);
+  const headers = {};
+  res.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('application/json') ? await res.json() : await res.text();
+  return {
+    ok: res.ok,
+    status: res.status,
+    headers,
+    data,
+    error: res.ok ? undefined : (typeof data === 'object' && data?.message) || `HTTP ${res.status}`
+  };
+}
+
+class NodeNotionQueue {
+  constructor(minIntervalMs = 350, maxRetries = 3) {
+    this.minIntervalMs = minIntervalMs;
+    this.maxRetries = maxRetries;
+    this.lastAt = 0;
+    this.chain = Promise.resolve();
+  }
+  enqueue(fn) {
+    const run = async () => {
+      for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+        const wait = Math.max(0, this.minIntervalMs - (Date.now() - this.lastAt));
+        if (wait > 0) await new Promise(r => setTimeout(r, wait));
+        this.lastAt = Date.now();
+        const res = await fn();
+        if (res.status !== 429 || attempt === this.maxRetries) return res;
+        const retryAfter = Number(res.headers?.['retry-after'] || '0');
+        const backoff = retryAfter > 0 ? retryAfter * 1000 : 500 * Math.pow(2, attempt);
+        await new Promise(r => setTimeout(r, backoff));
+      }
+      throw new Error('Notion rate limit exhausted');
+    };
+    const next = this.chain.then(run, run);
+    this.chain = next.catch(() => {});
+    return next;
+  }
+}
+
+const nodeNotionQueue = new NodeNotionQueue(350, 3);
+
+function cleanRepo(repo) {
+  const stripped = String(repo || '')
+    .trim()
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  const parts = stripped.split('/').filter(Boolean);
+  return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : stripped;
+}
+
+function buildIssueLabels(milestone) {
+  const labels = [
+    'milestone',
+    milestone.isDiamond ? 'release' : 'task',
+    `horizon:${String(milestone.status || 'on_track').replace('_', '-')}`
+  ];
+  const hasActiveBlocker = (milestone.blockers || []).some(
+    b => !b.resolved && b.tag === '블로커 발생'
+  );
+  if (hasActiveBlocker) labels.push('blocker');
+  return labels;
+}
+
+function deriveGitHubIssueState(milestone) {
+  const subtasks = milestone.subtasks || [];
+  const hasSubtasks = subtasks.length > 0;
+  const allDone = hasSubtasks && subtasks.every(s => s.done);
+  const hasActiveBlocker = (milestone.blockers || []).some(
+    b => !b.resolved && b.tag === '블로커 발생'
+  );
+  if (allDone && milestone.status === 'on_track' && !hasActiveBlocker) {
+    return 'closed';
+  }
+  return 'open';
+}
+
+export async function fetchAuthenticatedGitHubUserOnServer(token) {
+  if (!token || !token.trim()) return null;
+  try {
+    const res = await nodeFetchJson('https://api.github.com/user', {
+      headers: {
+        Accept: 'application/vnd.github.v3+json',
+        'User-Agent': 'Hotaru',
+        Authorization: `Bearer ${token.trim()}`
+      }
+    });
+    if (res.ok && res.data?.login) {
+      return { login: res.data.login, name: res.data.name || undefined };
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchRepoAssigneesOnServer(token, repo) {
+  if (!token || !token.trim()) return [];
+  const cleaned = cleanRepo(repo);
+  try {
+    const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/assignees?per_page=100`, {
+      headers: {
+        Accept: 'application/vnd.github.v3+json',
+        'User-Agent': 'Hotaru',
+        Authorization: `Bearer ${token.trim()}`
+      }
+    });
+    if (res.ok && Array.isArray(res.data)) {
+      return res.data.map(u => u.login).filter(Boolean);
+    }
+  } catch {}
+  return [];
+}
+
+function resolveGitHubAssigneeOnServer(milestone, repoAssignees = [], authenticatedLogin = null) {
+  const lowerMap = new Map(repoAssignees.map(l => [l.toLowerCase(), l]));
+  const explicit = String(milestone.githubAssignee || '').trim();
+  if (explicit) {
+    return lowerMap.get(explicit.toLowerCase()) || (repoAssignees.length === 0 ? explicit : undefined);
+  }
+  const owner = String(milestone.owner || '').trim().toLowerCase();
+  if (owner && lowerMap.has(owner)) return lowerMap.get(owner);
+  if (authenticatedLogin) {
+    return lowerMap.get(authenticatedLogin.toLowerCase()) || authenticatedLogin;
+  }
+  return undefined;
+}
+
+export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allMilestones = [], assigneeLogin) {
+  const cleaned = cleanRepo(repo);
+  const headers = {
+    Accept: 'application/vnd.github.v3+json',
+    'User-Agent': 'Hotaru',
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token.trim()}` } : {})
+  };
+  let resolvedAssignee = assigneeLogin;
+  if (resolvedAssignee === undefined && token && token.trim()) {
+    const [authUser, repoAssignees] = await Promise.all([
+      fetchAuthenticatedGitHubUserOnServer(token),
+      fetchRepoAssigneesOnServer(token, cleaned)
+    ]);
+    resolvedAssignee = resolveGitHubAssigneeOnServer(milestone, repoAssignees, authUser?.login);
+  }
+  const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignee);
+  const labels = buildIssueLabels(milestone);
+  const state = deriveGitHubIssueState(milestone);
+  const assigneesPayload = resolvedAssignee ? { assignees: [resolvedAssignee] } : {};
+
+  if (milestone.githubIssueNumber) {
+    const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues/${milestone.githubIssueNumber}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ title: milestone.title, body, labels, state, ...assigneesPayload })
+    });
+    if (res.ok) {
+      return {
+        issueNumber: res.data.number,
+        issueUrl: res.data.html_url,
+        updatedAt: res.data.updated_at,
+        syncedHash: computeMilestoneSyncHash(milestone),
+        assigneeLogin: res.data.assignee?.login || resolvedAssignee
+      };
+    }
+    if (res.status !== 404 && res.status !== 410) {
+      throw new Error(res.error || 'GitHub 이슈 업데이트 실패');
+    }
+  }
+
+  const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ title: milestone.title, body, labels, ...assigneesPayload })
+  });
+  if (!res.ok) throw new Error(res.error || 'GitHub 이슈 생성 실패');
+  if (state === 'closed' && res.data?.number) {
+    await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues/${res.data.number}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ state: 'closed' })
+    });
+  }
+  return {
+    issueNumber: res.data.number,
+    issueUrl: res.data.html_url,
+    updatedAt: res.data.updated_at,
+    syncedHash: computeMilestoneSyncHash(milestone),
+    assigneeLogin: res.data.assignee?.login || resolvedAssignee
+  };
+}
+
+export async function syncGitHubOnServer(token, repo, currentMilestones, defaultOwner = 'Hotaru', policy = 'latest', pushLocalChanges = true) {
+  const cleaned = cleanRepo(repo);
+  const headers = {
+    Accept: 'application/vnd.github.v3+json',
+    'User-Agent': 'Hotaru',
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token.trim()}` } : {})
+  };
+  const [issuesRes, authUser, repoAssignees] = await Promise.all([
+    nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues?state=all&per_page=100`, { headers }),
+    fetchAuthenticatedGitHubUserOnServer(token),
+    fetchRepoAssigneesOnServer(token, cleaned)
+  ]);
+  if (!issuesRes.ok || !Array.isArray(issuesRes.data)) {
+    throw new Error(issuesRes.error || 'GitHub 이슈 조회 실패');
+  }
+  const issues = issuesRes.data.filter(i => !i.pull_request);
+  const working = JSON.parse(JSON.stringify(currentMilestones));
+  const today = getTodayStr();
+  const matched = new Set();
+  let importedCount = 0;
+  let updatedCount = 0;
+  let pushedCount = 0;
+
+  for (const issue of issues) {
+    const meta = parseHorizonMeta(issue.body);
+    const subtasks = [];
+    let stCount = 1;
+    for (const line of String(issue.body || '').split('\n')) {
+      const m = line.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
+      if (m) subtasks.push({ id: `st-gh-${stCount++}`, title: m[2].trim(), done: m[1].toLowerCase() === 'x' });
+    }
+    const briefing = extractBriefingFromMarkdown(issue.body);
+    const idx = working.findIndex(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
+    const isClosed = issue.state === 'closed';
+    const labels = (issue.labels || []).map(l => l.name.toLowerCase());
+    const status = meta?.status || (isClosed ? 'on_track' : labels.some(n => n.includes('blocker') || n === 'horizon:delayed') ? 'delayed' : labels.some(n => n.includes('risk')) ? 'at_risk' : 'on_track');
+    const issueAssignee = issue.assignee?.login || issue.assignees?.[0]?.login;
+
+    if (idx !== -1) {
+      const existing = working[idx];
+      matched.add(existing.id);
+      const remotePatch = {
+        title: issue.title,
+        status,
+        owner: meta?.owner || issueAssignee || existing.owner,
+        startDate: meta?.startDate || existing.startDate,
+        endDate: meta?.endDate || existing.endDate,
+        briefing: briefing || existing.briefing || '',
+        subtasks: subtasks.length > 0 ? subtasks.map(s => (isClosed ? { ...s, done: true } : s)) : existing.subtasks,
+        updatedAt: meta?.updatedAt || issue.updated_at || issue.created_at
+      };
+      const remoteHash = computeMilestoneSyncHash({ ...existing, ...remotePatch, blockers: [] });
+      const localHash = computeMilestoneSyncHash(existing);
+      const remoteChanged = existing.githubSyncedHash !== remoteHash;
+      const localChanged = existing.githubSyncedHash !== localHash;
+      let next = {
+        ...existing,
+        githubIssueNumber: issue.number,
+        githubIssueUrl: issue.html_url,
+        githubAssignee: issueAssignee || existing.githubAssignee,
+        externalSyncSource: 'github'
+      };
+      if (remoteChanged) {
+        const merged = mergeFieldsThreeWay(existing.baseSnapshot, existing, remotePatch, policy);
+        next = {
+          ...merged.merged,
+          githubIssueNumber: issue.number,
+          githubIssueUrl: issue.html_url,
+          githubAssignee: issueAssignee || existing.githubAssignee,
+          externalSyncSource: 'github'
+        };
+        if (merged.changedFieldsFromRemote.length > 0) updatedCount++;
+      }
+      if (pushLocalChanges && (localChanged || !existing.githubSyncedHash || computeMilestoneSyncHash(next) !== remoteHash)) {
+        const assigneeLogin = resolveGitHubAssigneeOnServer(next, repoAssignees, authUser?.login);
+        const pushRes = await pushMilestoneToGitHubOnServer(token, repo, next, working, assigneeLogin);
+        next.githubIssueNumber = pushRes.issueNumber;
+        next.githubIssueUrl = pushRes.issueUrl;
+        next.githubUpdatedAt = pushRes.updatedAt || new Date().toISOString();
+        if (pushRes.assigneeLogin) next.githubAssignee = pushRes.assigneeLogin;
+        pushedCount++;
+      }
+      next.githubSyncedHash = computeMilestoneSyncHash(next);
+      next.baseSnapshot = createBaseSnapshot(next);
+      working[idx] = next;
+    } else {
+      const id = meta?.id && !working.some(m => m.id === meta.id) ? meta.id : `m-gh-${issue.number}`;
+      const startDate = meta?.startDate || (issue.created_at ? issue.created_at.slice(0, 10) : today);
+      const endDate = meta?.endDate || (issue.milestone?.due_on ? issue.milestone.due_on.slice(0, 10) : addDays(startDate, 10));
+      const created = {
+        id,
+        title: issue.title,
+        owner: meta?.owner || issueAssignee || authUser?.login || defaultOwner,
+        status,
+        startDate,
+        endDate: startDate > endDate ? startDate : endDate,
+        isDiamond: Boolean(meta?.isDiamond),
+        predecessors: meta?.predecessors || [],
+        briefing,
+        subtasks: subtasks.length > 0 ? subtasks : [{ id: 'st-1', title: '이슈 분석 및 작업 착수', done: isClosed }],
+        blockers: [],
+        githubIssueNumber: issue.number,
+        githubIssueUrl: issue.html_url,
+        githubAssignee: issueAssignee,
+        externalSyncSource: 'github',
+        updatedAt: issue.updated_at || issue.created_at
+      };
+      created.githubSyncedHash = computeMilestoneSyncHash(created);
+      created.baseSnapshot = createBaseSnapshot(created);
+      matched.add(id);
+      working.push(created);
+      importedCount++;
+    }
+  }
+
+  if (pushLocalChanges) {
+    for (let i = 0; i < working.length; i++) {
+      const m = working[i];
+      const needsPush = !m.githubIssueNumber || m.githubSyncedHash !== computeMilestoneSyncHash(m);
+      if (!matched.has(m.id) && needsPush) {
+        const assigneeLogin = resolveGitHubAssigneeOnServer(m, repoAssignees, authUser?.login);
+        const pushRes = await pushMilestoneToGitHubOnServer(token, repo, m, working, assigneeLogin);
+        const updated = {
+          ...m,
+          githubIssueNumber: pushRes.issueNumber,
+          githubIssueUrl: pushRes.issueUrl,
+          githubAssignee: pushRes.assigneeLogin || m.githubAssignee,
+          githubUpdatedAt: pushRes.updatedAt || new Date().toISOString(),
+          githubSyncedHash: pushRes.syncedHash,
+          baseSnapshot: createBaseSnapshot(m),
+          externalSyncSource: m.externalSyncSource || 'github'
+        };
+        working[i] = updated;
+        pushedCount++;
+      }
+    }
+  }
+
+  return { mergedMilestones: working, importedCount, updatedCount, pushedCount, authenticatedUser: authUser };
+}
+
+export async function previewGitHubOnServer(token, repo, currentMilestones, defaultOwner = 'Hotaru', policy = 'latest') {
+  const cleaned = cleanRepo(repo);
+  const headers = {
+    Accept: 'application/vnd.github.v3+json',
+    'User-Agent': 'Hotaru',
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token.trim()}` } : {})
+  };
+  const [issuesRes, authUser] = await Promise.all([
+    nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues?state=all&per_page=100`, { headers }),
+    fetchAuthenticatedGitHubUserOnServer(token)
+  ]);
+  if (!issuesRes.ok || !Array.isArray(issuesRes.data)) {
+    throw new Error(issuesRes.error || 'GitHub 이슈 조회 실패');
+  }
+  const issues = issuesRes.data.filter(i => !i.pull_request);
+  const today = getTodayStr();
+  const pullItems = [];
+  const pushItems = [];
+  const matched = new Set();
+  let unchangedCount = 0;
+
+  for (const issue of issues) {
+    const meta = parseHorizonMeta(issue.body);
+    const subtasks = [];
+    let stCount = 1;
+    for (const line of String(issue.body || '').split('\n')) {
+      const m = line.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
+      if (m) subtasks.push({ id: `st-gh-${stCount++}`, title: m[2].trim(), done: m[1].toLowerCase() === 'x' });
+    }
+    const briefing = extractBriefingFromMarkdown(issue.body);
+    const existing = currentMilestones.find(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
+    const isClosed = issue.state === 'closed';
+    const labels = (issue.labels || []).map(l => l.name.toLowerCase());
+    const status = meta?.status || (isClosed ? 'on_track' : labels.some(n => n.includes('blocker') || n === 'horizon:delayed') ? 'delayed' : labels.some(n => n.includes('risk')) ? 'at_risk' : 'on_track');
+    const issueAssignee = issue.assignee?.login || issue.assignees?.[0]?.login;
+
+    if (existing) {
+      matched.add(existing.id);
+      const remotePatch = {
+        title: issue.title,
+        status,
+        owner: meta?.owner || issueAssignee || existing.owner,
+        startDate: meta?.startDate || existing.startDate,
+        endDate: meta?.endDate || existing.endDate,
+        briefing: briefing || existing.briefing || '',
+        subtasks: subtasks.length > 0 ? subtasks.map(s => (isClosed ? { ...s, done: true } : s)) : existing.subtasks,
+        updatedAt: meta?.updatedAt || issue.updated_at || issue.created_at
+      };
+      const remoteHash = computeMilestoneSyncHash({ ...existing, ...remotePatch, blockers: [] });
+      const localHash = computeMilestoneSyncHash(existing);
+      const remoteChanged = existing.githubSyncedHash !== remoteHash;
+      const localChanged = !existing.githubSyncedHash || existing.githubSyncedHash !== localHash;
+      let hasDiff = false;
+
+      if (remoteChanged) {
+        const merged = mergeFieldsThreeWay(existing.baseSnapshot, existing, remotePatch, policy);
+        if (merged.changedFieldsFromRemote.length > 0 || merged.conflicts.length > 0) {
+          hasDiff = true;
+          pullItems.push({
+            id: existing.id,
+            title: merged.merged.title,
+            direction: 'pull',
+            action: merged.conflicts.length > 0 ? 'conflict' : 'update',
+            issueNumber: issue.number,
+            issueUrl: issue.html_url,
+            changedFields: merged.changedFieldsFromRemote,
+            conflicts: merged.conflicts,
+            proposedMilestone: {
+              ...merged.merged,
+              githubIssueNumber: issue.number,
+              githubIssueUrl: issue.html_url,
+              githubAssignee: issueAssignee || existing.githubAssignee,
+              externalSyncSource: 'github'
+            }
+          });
+        }
+      }
+
+      if (localChanged && localHash !== remoteHash) {
+        hasDiff = true;
+        pushItems.push({
+          id: existing.id,
+          title: existing.title,
+          direction: 'push',
+          action: 'update',
+          issueNumber: issue.number,
+          issueUrl: issue.html_url,
+          changedFields: ['로컬 수정 반영']
+        });
+      }
+      if (!hasDiff) unchangedCount++;
+    } else {
+      const id = meta?.id && !currentMilestones.some(m => m.id === meta.id) ? meta.id : `m-gh-${issue.number}`;
+      const startDate = meta?.startDate || (issue.created_at ? issue.created_at.slice(0, 10) : today);
+      const endDate = meta?.endDate || (issue.milestone?.due_on ? issue.milestone.due_on.slice(0, 10) : addDays(startDate, 10));
+      pullItems.push({
+        id,
+        title: issue.title,
+        direction: 'pull',
+        action: 'create',
+        issueNumber: issue.number,
+        issueUrl: issue.html_url,
+        changedFields: ['신규 이슈 가져오기'],
+        proposedMilestone: {
+          id,
+          title: issue.title,
+          owner: meta?.owner || issueAssignee || authUser?.login || defaultOwner,
+          status,
+          startDate,
+          endDate: startDate > endDate ? startDate : endDate,
+          isDiamond: Boolean(meta?.isDiamond),
+          predecessors: meta?.predecessors || [],
+          briefing,
+          subtasks: subtasks.length > 0 ? subtasks : [{ id: 'st-1', title: '이슈 분석 및 작업 착수', done: isClosed }],
+          blockers: [],
+          githubIssueNumber: issue.number,
+          githubIssueUrl: issue.html_url,
+          githubAssignee: issueAssignee,
+          externalSyncSource: 'github',
+          updatedAt: issue.updated_at || issue.created_at
+        }
+      });
+    }
+  }
+
+  for (const m of currentMilestones) {
+    if (!matched.has(m.id)) {
+      const needsPush = !m.githubIssueNumber || m.githubSyncedHash !== computeMilestoneSyncHash(m);
+      if (needsPush) {
+        pushItems.push({
+          id: m.id,
+          title: m.title,
+          direction: 'push',
+          action: m.githubIssueNumber ? 'update' : 'create',
+          issueNumber: m.githubIssueNumber,
+          issueUrl: m.githubIssueUrl,
+          changedFields: [m.githubIssueNumber ? '로컬 수정 반영' : '신규 이슈 생성']
+        });
+      }
+    }
+  }
+
+  return {
+    pullItems,
+    pushItems,
+    authenticatedUser: authUser,
+    summary: {
+      pullCount: pullItems.length,
+      pushCount: pushItems.length,
+      conflictCount: pullItems.filter(i => i.action === 'conflict').length,
+      unchangedCount
+    },
+    fetchedAt: new Date().toISOString()
+  };
+}
+
+export async function pushSelectedToGitHubOnServer(token, repo, currentMilestones, selectedIds) {
+  const [authUser, repoAssignees] = await Promise.all([
+    fetchAuthenticatedGitHubUserOnServer(token),
+    fetchRepoAssigneesOnServer(token, repo)
+  ]);
+  const selectedSet = selectedIds && selectedIds.length > 0 ? new Set(selectedIds) : null;
+  const working = JSON.parse(JSON.stringify(currentMilestones));
+  let pushedCount = 0;
+
+  for (let i = 0; i < working.length; i++) {
+    const m = working[i];
+    if (selectedSet && !selectedSet.has(m.id)) continue;
+    if (!selectedSet && m.githubIssueNumber && m.githubSyncedHash === computeMilestoneSyncHash(m)) continue;
+    const assigneeLogin = resolveGitHubAssigneeOnServer(m, repoAssignees, authUser?.login);
+    const pushRes = await pushMilestoneToGitHubOnServer(token, repo, m, working, assigneeLogin);
+    working[i] = {
+      ...m,
+      githubIssueNumber: pushRes.issueNumber,
+      githubIssueUrl: pushRes.issueUrl,
+      githubAssignee: pushRes.assigneeLogin || m.githubAssignee,
+      githubUpdatedAt: pushRes.updatedAt || new Date().toISOString(),
+      githubSyncedHash: pushRes.syncedHash,
+      baseSnapshot: createBaseSnapshot(m),
+      externalSyncSource: m.externalSyncSource || 'github'
+    };
+    pushedCount++;
+  }
+  return { mergedMilestones: working, pushedCount, authenticatedUser: authUser };
+}
+
+export function formatNotionDbId(raw) {
+  const withoutQuery = String(raw || '').trim().split(/[?#]/)[0];
+  const m = withoutQuery.match(/([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12})(?:\/)?$/);
+  const cleaned = m ? m[1].replace(/-/g, '') : withoutQuery.replace(/-/g, '');
+  if (cleaned.length === 32 && /^[0-9a-fA-F]{32}$/.test(cleaned)) {
+    return `${cleaned.slice(0, 8)}-${cleaned.slice(8, 12)}-${cleaned.slice(12, 16)}-${cleaned.slice(16, 20)}-${cleaned.slice(20)}`.toLowerCase();
+  }
+  return withoutQuery;
+}
+
+const HORIZON_SYNC_MARKER = '[Horizon Sync]';
+
+function getNotionHeaders(token) {
+  return {
+    Authorization: `Bearer ${token.trim()}`,
+    'Notion-Version': '2022-06-28',
+    'Content-Type': 'application/json'
+  };
+}
+
+function getPlainText(richText = []) {
+  return (richText || []).map(t => t.plain_text || '').join('').trim();
+}
+
+async function fetchBlockChildrenOnServer(token, blockId) {
+  const res = await nodeNotionQueue.enqueue(() =>
+    nodeFetchJson(`https://api.notion.com/v1/blocks/${blockId}/children?page_size=100`, {
+      headers: getNotionHeaders(token)
+    })
+  );
+  if (!res.ok || !Array.isArray(res.data?.results)) return [];
+  return res.data.results;
+}
+
+function resolveNotionSchemaFromProperties(properties = {}) {
+  const mapping = { titleProp: 'Name', statusOptions: [] };
+  for (const key of Object.keys(properties)) {
+    const prop = properties[key];
+    if (!prop) continue;
+    const lower = key.toLowerCase();
+    if (prop.type === 'title') mapping.titleProp = key;
+    else if (prop.type === 'date' && !mapping.dateProp) mapping.dateProp = key;
+    else if (prop.type === 'status' && !mapping.statusProp) {
+      mapping.statusProp = key;
+      mapping.statusType = 'status';
+      mapping.statusOptions = (prop.status?.options || []).map(o => o.name);
+    } else if (prop.type === 'select' && !mapping.statusProp && (lower.includes('status') || lower.includes('상태'))) {
+      mapping.statusProp = key;
+      mapping.statusType = 'select';
+      mapping.statusOptions = (prop.select?.options || []).map(o => o.name);
+    } else if (prop.type === 'people' && !mapping.peopleProp) mapping.peopleProp = key;
+    else if (prop.type === 'rich_text') {
+      if (lower.includes('담당') || lower.includes('owner') || lower.includes('assignee')) mapping.ownerRichTextProp = key;
+      else if (lower === 'id' || lower.includes('마일스톤') || lower.includes('horizon')) mapping.milestoneIdProp = key;
+    } else if (prop.type === 'url') {
+      if (lower.includes('github') || lower.includes('이슈') || lower.includes('issue')) mapping.githubUrlProp = key;
+    }
+  }
+  return mapping;
+}
+
+async function resolveNotionSchemaOnServer(token, rawDbId) {
+  let dbId = formatNotionDbId(rawDbId);
+  const headers = getNotionHeaders(token);
+  let res = await nodeNotionQueue.enqueue(() =>
+    nodeFetchJson(`https://api.notion.com/v1/databases/${dbId}`, { headers })
+  );
+
+  if (!res.ok && (res.status === 404 || res.status === 400)) {
+    const pageCheck = await nodeNotionQueue.enqueue(() =>
+      nodeFetchJson(`https://api.notion.com/v1/pages/${dbId}`, { headers })
+    );
+    if (pageCheck.ok) {
+      const blocks = await fetchBlockChildrenOnServer(token, dbId);
+      const childDb = blocks.find(b => b.type === 'child_database');
+      if (childDb?.id) {
+        dbId = childDb.id;
+        res = await nodeNotionQueue.enqueue(() =>
+          nodeFetchJson(`https://api.notion.com/v1/databases/${dbId}`, { headers })
+        );
+      }
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(res.error || 'Notion DB 스키마 조회 실패');
+  }
+  return {
+    schema: resolveNotionSchemaFromProperties(res.data?.properties || {}),
+    resolvedDatabaseId: dbId
+  };
+}
+
+function mapStatusToNotionOption(status, allowedOptions = []) {
+  if (allowedOptions.length === 0) return null;
+  const targets = {
+    on_track: ['정상', 'on track', 'on_track', 'in progress', '진행 중', '완료', 'done'],
+    at_risk: ['주의', '위험', 'at risk', 'at_risk', 'risk', '검토'],
+    delayed: ['지연', 'delayed', 'blocked', 'blocker']
+  };
+  for (const keyword of targets[status] || []) {
+    const matched = allowedOptions.find(opt => opt.toLowerCase().includes(keyword));
+    if (matched) return matched;
+  }
+  return null;
+}
+
+function buildHorizonToggleBlock(milestone) {
+  const children = [];
+  if (milestone.briefing && milestone.briefing.trim()) {
+    children.push({
+      object: 'block',
+      type: 'callout',
+      callout: {
+        icon: { type: 'emoji', emoji: '📝' },
+        rich_text: [{ type: 'text', text: { content: `브리핑: ${milestone.briefing.trim()}` } }]
+      }
+    });
+  }
+  for (const st of milestone.subtasks || []) {
+    children.push({
+      object: 'block',
+      type: 'to_do',
+      to_do: {
+        rich_text: [{ type: 'text', text: { content: st.title } }],
+        checked: Boolean(st.done)
+      }
+    });
+  }
+  for (const b of (milestone.blockers || []).filter(x => !x.resolved)) {
+    children.push({
+      object: 'block',
+      type: 'bulleted_list_item',
+      bulleted_list_item: {
+        rich_text: [{ type: 'text', text: { content: `[${b.tag}] ${b.category}: ${b.message} (@${b.mention})` } }]
+      }
+    });
+  }
+  if (children.length === 0) {
+    children.push({
+      object: 'block',
+      type: 'paragraph',
+      paragraph: {
+        rich_text: [{ type: 'text', text: { content: `Hotaru 동기화 완료 (${milestone.id})` } }]
+      }
+    });
+  }
+  return {
+    object: 'block',
+    type: 'toggle',
+    toggle: {
+      rich_text: [{
+        type: 'text',
+        text: { content: `${HORIZON_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}` }
+      }],
+      children
+    }
+  };
+}
+
+async function syncNotionHorizonBlocksOnServer(token, pageId, milestone) {
+  const headers = getNotionHeaders(token);
+  const existingBlocks = await fetchBlockChildrenOnServer(token, pageId);
+  for (const block of existingBlocks) {
+    const text = block.type === 'toggle'
+      ? getPlainText(block.toggle?.rich_text)
+      : block.type === 'callout'
+        ? getPlainText(block.callout?.rich_text)
+        : '';
+    if (text.includes(HORIZON_SYNC_MARKER)) {
+      await nodeNotionQueue.enqueue(() =>
+        nodeFetchJson(`https://api.notion.com/v1/blocks/${block.id}`, { method: 'DELETE', headers })
+      );
+    }
+  }
+  const newToggle = buildHorizonToggleBlock(milestone);
+  await nodeNotionQueue.enqueue(() =>
+    nodeFetchJson(`https://api.notion.com/v1/blocks/${pageId}/children`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ children: [newToggle] })
+    })
+  );
+}
+
+async function readHorizonSyncContentFromPageOnServer(token, pageId) {
+  const topBlocks = await fetchBlockChildrenOnServer(token, pageId);
+  const subtasks = [];
+  let briefing = '';
+  let count = 1;
+  const markerBlock = topBlocks.find(b => {
+    const text = b.type === 'toggle'
+      ? getPlainText(b.toggle?.rich_text)
+      : b.type === 'callout'
+        ? getPlainText(b.callout?.rich_text)
+        : '';
+    return text.includes(HORIZON_SYNC_MARKER);
+  });
+  const targetBlocks = markerBlock && markerBlock.has_children
+    ? await fetchBlockChildrenOnServer(token, markerBlock.id)
+    : topBlocks;
+  for (const block of targetBlocks) {
+    if (block.type === 'to_do' && block.to_do) {
+      const title = getPlainText(block.to_do.rich_text);
+      if (title) subtasks.push({ id: `st-n-${count++}`, title, done: Boolean(block.to_do.checked) });
+    } else if (block.type === 'callout' && block.callout) {
+      const txt = getPlainText(block.callout.rich_text);
+      if (txt && !txt.includes(HORIZON_SYNC_MARKER)) briefing = txt.replace(/^브리핑:\s*/i, '').trim();
+    }
+  }
+  return { briefing, subtasks };
+}
+
+export async function previewNotionOnServer(token, rawDbId, currentMilestones, defaultOwner = 'Hotaru', policy = 'latest') {
+  const { resolvedDatabaseId: dbId } = await resolveNotionSchemaOnServer(token, rawDbId);
+  const headers = getNotionHeaders(token);
+  const qRes = await nodeNotionQueue.enqueue(() =>
+    nodeFetchJson(`https://api.notion.com/v1/databases/${dbId}/query`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ page_size: 100 })
+    })
+  );
+  if (!qRes.ok || !Array.isArray(qRes.data?.results)) {
+    throw new Error(qRes.error || 'Notion 데이터베이스 조회 실패');
+  }
+
+  const today = getTodayStr();
+  const byNotionId = new Map(currentMilestones.filter(m => m.notionPageId).map(m => [m.notionPageId, m]));
+  const usedIds = new Set(currentMilestones.map(m => m.id));
+  const items = [];
+
+  for (const page of qRes.data.results) {
+    const props = page.properties || {};
+    let rawTitle = '';
+    let rawStart = '';
+    let rawEnd = '';
+    let explicitOwner = '';
+    let status = 'on_track';
+
+    for (const k of Object.keys(props)) {
+      const p = props[k];
+      if (!p) continue;
+      const lowerKey = k.toLowerCase();
+      if (p.type === 'title') rawTitle = (p.title || []).map(t => t.plain_text).join('').trim();
+      else if (p.type === 'date' && p.date) {
+        rawStart = (p.date.start || '').slice(0, 10);
+        rawEnd = (p.date.end || p.date.start || '').slice(0, 10);
+      } else if (p.type === 'status' && p.status) {
+        const s = (p.status.name || '').toLowerCase();
+        if (s.includes('지연') || s.includes('delay') || s.includes('block')) status = 'delayed';
+        else if (s.includes('주의') || s.includes('위험') || s.includes('risk')) status = 'at_risk';
+      } else if (p.type === 'select' && p.select) {
+        const s = (p.select.name || '').toLowerCase();
+        if (s.includes('지연') || s.includes('delay') || s.includes('block')) status = 'delayed';
+        else if (s.includes('주의') || s.includes('위험') || s.includes('risk')) status = 'at_risk';
+      } else if (p.type === 'people' && p.people?.length > 0) {
+        explicitOwner = p.people[0].name || explicitOwner;
+      } else if (p.type === 'rich_text' && (lowerKey.includes('담당') || lowerKey.includes('owner') || lowerKey.includes('assignee'))) {
+        const txt = getPlainText(p.rich_text);
+        if (txt) explicitOwner = txt;
+      }
+    }
+
+    const title = rawTitle || '이름 없는 항목';
+    const startDate = rawStart || today;
+    const endDate = rawEnd || addDays(startDate, 7);
+    const existing = byNotionId.get(page.id);
+    const owner = explicitOwner || existing?.owner || defaultOwner;
+    const shouldFetchBlocks = !existing || !existing.notionLastEditedTime || existing.notionLastEditedTime !== page.last_edited_time;
+    let briefing;
+    let subtasks;
+    if (shouldFetchBlocks) {
+      const blockContent = await readHorizonSyncContentFromPageOnServer(token, page.id);
+      if (blockContent.briefing) briefing = blockContent.briefing;
+      if (blockContent.subtasks.length > 0) subtasks = blockContent.subtasks;
+    }
+
+    const validationErrors = [];
+    const validationWarnings = [];
+
+    if (!rawTitle) validationErrors.push('Notion 페이지 제목이 비어 있습니다.');
+    if (rawStart && rawEnd && diffDays(rawStart, rawEnd) < 0) {
+      validationErrors.push(`날짜 역전 오류: 시작일(${rawStart}) > 종료일(${rawEnd})`);
+    }
+
+    if (existing) {
+      const remotePatch = {
+        title,
+        startDate,
+        endDate,
+        owner,
+        status,
+        ...(briefing !== undefined && briefing !== '' ? { briefing } : {}),
+        ...(subtasks && subtasks.length > 0 ? { subtasks } : {}),
+        updatedAt: page.last_edited_time
+      };
+      const remoteHash = computeMilestoneSyncHash({ ...existing, ...remotePatch });
+      if (existing.notionSyncedHash === remoteHash) {
+        items.push({
+          id: existing.id,
+          notionPageId: page.id,
+          notionPageUrl: page.url,
+          notionLastEditedTime: page.last_edited_time,
+          action: 'unchanged',
+          validationErrors,
+          validationWarnings,
+          changedFields: [],
+          proposedMilestone: existing,
+          currentMilestone: existing
+        });
+        continue;
+      }
+      const mergeRes = mergeFieldsThreeWay(existing.baseSnapshot, existing, remotePatch, policy);
+      const proposed = {
+        ...mergeRes.merged,
+        notionPageId: page.id,
+        notionPageUrl: page.url,
+        notionLastEditedTime: page.last_edited_time,
+        externalSyncSource: 'notion',
+        updatedAt: page.last_edited_time || new Date().toISOString()
+      };
+      if (mergeRes.conflicts.length > 0) {
+        validationWarnings.push(`3-Way 충돌 감지 (${mergeRes.conflicts.join(', ')})`);
+      }
+      let cascadeImpact;
+      if (proposed.startDate !== existing.startDate || proposed.endDate !== existing.endDate) {
+        const cloned = JSON.parse(JSON.stringify(currentMilestones));
+        const pre = {};
+        cloned.forEach(m => { pre[m.id] = { startDate: m.startDate, endDate: m.endDate }; });
+        const idx = cloned.findIndex(m => m.id === existing.id);
+        if (idx !== -1) {
+          cloned[idx] = { ...proposed };
+          const cRes = propagateCascade(cloned, [existing.id], pre);
+          if (Object.keys(cRes).length > 0) {
+            cascadeImpact = cRes;
+            const maxD = Math.max(...Object.values(cRes).map(v => v.delta));
+            validationWarnings.push(`후행 마일스톤 ${Object.keys(cRes).length}개 연쇄 지연 (+최대 ${maxD}일)`);
+          }
+        }
+      }
+      items.push({
+        id: existing.id,
+        notionPageId: page.id,
+        notionPageUrl: page.url,
+        notionLastEditedTime: page.last_edited_time,
+        action: mergeRes.conflicts.length > 0 ? 'conflict' : mergeRes.changedFieldsFromRemote.length > 0 ? 'update' : 'unchanged',
+        validationErrors,
+        validationWarnings,
+        changedFields: mergeRes.changedFieldsFromRemote,
+        conflicts: mergeRes.conflicts,
+        cascadeImpact,
+        proposedMilestone: proposed,
+        currentMilestone: existing
+      });
+    } else {
+      const compactId = page.id.replace(/-/g, '');
+      let id = `m-notion-${compactId.slice(-12)}`;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `m-notion-${compactId.slice(-12)}-${suffix++}`;
+      }
+      usedIds.add(id);
+      const proposed = {
+        id,
+        title,
+        owner,
+        status,
+        startDate,
+        endDate,
+        isDiamond: false,
+        predecessors: [],
+        briefing: briefing || '',
+        subtasks: subtasks && subtasks.length > 0 ? subtasks : [{ id: 'st-n-1', title: '요구사항 검토 및 계획 수립', done: false }],
+        blockers: [],
+        notionPageId: page.id,
+        notionPageUrl: page.url,
+        notionLastEditedTime: page.last_edited_time,
+        externalSyncSource: 'notion',
+        updatedAt: page.last_edited_time || new Date().toISOString()
+      };
+      items.push({
+        id,
+        notionPageId: page.id,
+        notionPageUrl: page.url,
+        notionLastEditedTime: page.last_edited_time,
+        action: 'create',
+        validationErrors,
+        validationWarnings,
+        changedFields: ['title', 'startDate', 'endDate', 'owner', 'status'],
+        proposedMilestone: proposed
+      });
+    }
+  }
+
+  const pushItems = currentMilestones.map(m => {
+    const localHash = computeMilestoneSyncHash(m);
+    if (!m.notionPageId) {
+      return { id: m.id, title: m.title, action: 'create', changedFields: ['신규 페이지 생성'] };
+    }
+    if (m.notionSyncedHash !== localHash) {
+      return { id: m.id, title: m.title, action: 'update', notionPageId: m.notionPageId, notionPageUrl: m.notionPageUrl, changedFields: ['로컬 변경사항 반영'] };
+    }
+    return { id: m.id, title: m.title, action: 'unchanged', notionPageId: m.notionPageId, notionPageUrl: m.notionPageUrl, changedFields: [] };
+  });
+
+  return {
+    items,
+    pushItems,
+    summary: {
+      total: items.length,
+      create: items.filter(i => i.action === 'create').length,
+      update: items.filter(i => i.action === 'update').length,
+      conflict: items.filter(i => i.action === 'conflict').length,
+      unchanged: items.filter(i => i.action === 'unchanged').length,
+      pushCount: pushItems.filter(i => i.action !== 'unchanged').length,
+      errorCount: items.reduce((s, i) => s + i.validationErrors.length, 0),
+      warningCount: items.reduce((s, i) => s + i.validationWarnings.length, 0)
+    },
+    fetchedAt: new Date().toISOString()
+  };
+}
+
+export async function pushMilestoneToNotionOnServer(token, rawDbId, milestone, cachedResolved) {
+  const headers = getNotionHeaders(token);
+  const { schema, resolvedDatabaseId: dbId } = cachedResolved || await resolveNotionSchemaOnServer(token, rawDbId);
+
+  const pageProps = {
+    [schema.titleProp]: { title: [{ text: { content: milestone.title } }] },
+    ...(schema.dateProp
+      ? { [schema.dateProp]: { date: { start: milestone.startDate, end: milestone.endDate !== milestone.startDate ? milestone.endDate : null } } }
+      : {})
+  };
+  if (schema.statusProp && schema.statusType) {
+    const mapped = mapStatusToNotionOption(milestone.status, schema.statusOptions);
+    if (mapped) {
+      pageProps[schema.statusProp] = schema.statusType === 'status' ? { status: { name: mapped } } : { select: { name: mapped } };
+    }
+  }
+  if (schema.ownerRichTextProp) {
+    pageProps[schema.ownerRichTextProp] = { rich_text: [{ text: { content: milestone.owner || '미지정' } }] };
+  }
+  if (schema.milestoneIdProp) {
+    pageProps[schema.milestoneIdProp] = { rich_text: [{ text: { content: milestone.id } }] };
+  }
+  if (schema.githubUrlProp && milestone.githubIssueUrl) {
+    pageProps[schema.githubUrlProp] = { url: milestone.githubIssueUrl };
+  }
+
+  const res = milestone.notionPageId
+    ? await nodeNotionQueue.enqueue(() =>
+        nodeFetchJson(`https://api.notion.com/v1/pages/${milestone.notionPageId}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ properties: pageProps })
+        })
+      )
+    : await nodeNotionQueue.enqueue(() =>
+        nodeFetchJson(`https://api.notion.com/v1/pages`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ parent: { database_id: dbId }, properties: pageProps })
+        })
+      );
+  if (!res.ok) throw new Error(res.error || 'Notion 페이지 쓰기 실패');
+
+  await syncNotionHorizonBlocksOnServer(token, res.data.id, milestone);
+
+  return {
+    pageId: res.data.id,
+    pageUrl: res.data.url,
+    lastEditedTime: res.data.last_edited_time || new Date().toISOString(),
+    syncedHash: computeMilestoneSyncHash(milestone)
+  };
+}
+
+export async function pushSelectedToNotionOnServer(token, rawDbId, milestones, selectedIds) {
+  const resolved = await resolveNotionSchemaOnServer(token, rawDbId);
+  const selectedSet = selectedIds && selectedIds.length > 0 ? new Set(selectedIds) : null;
+  const updated = [];
+  let pushedCount = 0;
+  for (const m of milestones) {
+    if (selectedSet && !selectedSet.has(m.id)) {
+      updated.push(m);
+      continue;
+    }
+    const res = await pushMilestoneToNotionOnServer(token, resolved.resolvedDatabaseId, m, resolved);
+    const next = {
+      ...m,
+      notionPageId: res.pageId,
+      notionPageUrl: res.pageUrl,
+      notionLastEditedTime: res.lastEditedTime,
+      notionSyncedHash: res.syncedHash,
+      externalSyncSource: m.externalSyncSource || 'notion'
+    };
+    next.baseSnapshot = createBaseSnapshot(next);
+    updated.push(next);
+    pushedCount++;
+  }
+  return { updatedMilestones: updated, pushedCount };
+}
+
+export async function pushAllToNotionOnServer(token, rawDbId, milestones) {
+  return pushSelectedToNotionOnServer(token, rawDbId, milestones);
+}

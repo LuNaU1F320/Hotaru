@@ -1,0 +1,778 @@
+#!/usr/bin/env node
+
+/**
+ * Hotaru Tailscale Real-Time Collaboration & MCP Host Server
+ * - WebSocket CRDT Sync (y-websocket + file persistence in .horizon-sync-data/)
+ * - REST API (/api/health, /api/milestones, /api/briefing, /api/sync/*)
+ * - Streamable HTTP MCP (/mcp) for remote/Tailscale AI agents
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import syncRuntimeDeps from './sync-runtime-deps.cjs';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  addDays,
+  computeMilestoneSyncHash,
+  createBaseSnapshot,
+  findCyclePath,
+  generateProjectBriefingMarkdown,
+  previewGitHubOnServer,
+  previewNotionOnServer,
+  propagateCascade,
+  pushAllToNotionOnServer,
+  pushMilestoneToGitHubOnServer,
+  pushMilestoneToNotionOnServer,
+  pushSelectedToGitHubOnServer,
+  pushSelectedToNotionOnServer,
+  syncGitHubOnServer
+} from './horizon-core.mjs';
+import { registerHorizonMcpTools } from '../mcp/mcp-tools.mjs';
+
+const { Y, WebSocket, wsUtils } = syncRuntimeDeps;
+const WebSocketServer = WebSocket.WebSocketServer || WebSocket.Server;
+
+function resolveDefaultDataDir() {
+  if (process.env.HORIZON_DATA_DIR) {
+    return path.resolve(process.cwd(), process.env.HORIZON_DATA_DIR);
+  }
+  const isDevWorkspace =
+    fs.existsSync(path.join(process.cwd(), 'package.json')) &&
+    fs.existsSync(path.join(process.cwd(), 'server', 'sync-server.js'));
+  if (isDevWorkspace) {
+    return path.resolve(process.cwd(), '.horizon-sync-data');
+  }
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(localAppData, 'Hotaru', 'sync-data');
+}
+
+const PORT = Number(process.env.PORT || 38124);
+// Default to loopback only. Exposing to the network (Tailscale/LAN) requires HOST=0.0.0.0 (or a specific IP),
+// and in that case an API token is always enforced.
+const HOST = process.env.HOST || '127.0.0.1';
+const ROOM_NAME = process.env.HORIZON_ROOM || 'hotaru-v2';
+const DATA_DIR = resolveDefaultDataDir();
+const SECRETS_FILE = path.join(DATA_DIR, 'secrets.local.json');
+const TOKEN_FILE = path.join(DATA_DIR, 'sync-api-token.txt');
+const IS_LOOPBACK_BIND = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+function resolveSyncApiToken() {
+  const fromEnv = (process.env.SYNC_API_TOKEN || '').trim();
+  if (fromEnv) return { token: fromEnv, generated: false };
+  if (IS_LOOPBACK_BIND) return { token: '', generated: false };
+  // Network bind without a token: never run unauthenticated. Reuse or create a persisted random token.
+  try {
+    const saved = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    if (saved) return { token: saved, generated: true };
+  } catch {}
+  const created = randomBytes(32).toString('hex');
+  fs.writeFileSync(TOKEN_FILE, created, { mode: 0o600 });
+  return { token: created, generated: true };
+}
+
+const { token: SYNC_API_TOKEN, generated: SYNC_TOKEN_GENERATED } = resolveSyncApiToken();
+
+// Browser origins allowed to call the API / open WebSockets. Requests without an Origin header
+// (Tauri native_fetch, MCP clients, curl) are not browser-initiated and rely on the token only.
+const ALLOWED_ORIGINS = new Set([
+  'tauri://localhost',
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  ...(process.env.HOTARU_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+]);
+
+// --- File Persistence for Y.Doc ---
+function getDocBinPath(docName) {
+  const safe = docName.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(DATA_DIR, `${safe}.bin`);
+}
+
+function getSnapshotPath(docName) {
+  const safe = docName.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(DATA_DIR, `${safe}.snapshot.json`);
+}
+
+function persistYDoc(docName, ydoc) {
+  try {
+    const update = Y.encodeStateAsUpdate(ydoc);
+    fs.writeFileSync(getDocBinPath(docName), Buffer.from(update));
+    const yMap = ydoc.getMap('milestones');
+    const milestones = sortMilestones(Array.from(yMap.values()));
+    fs.writeFileSync(
+      getSnapshotPath(docName),
+      JSON.stringify({ room: docName, updatedAt: new Date().toISOString(), milestones }, null, 2)
+    );
+  } catch (err) {
+    console.error('[Hotaru Sync] Persistence error:', err.message);
+  }
+}
+
+wsUtils.setPersistence({
+  provider: null,
+  bindState: async (docName, ydoc) => {
+    const binPath = getDocBinPath(docName);
+    if (fs.existsSync(binPath)) {
+      try {
+        const buf = fs.readFileSync(binPath);
+        if (buf.length > 0) Y.applyUpdate(ydoc, new Uint8Array(buf));
+      } catch (err) {
+        console.error('[Hotaru Sync] Failed loading persisted bin:', err.message);
+      }
+    }
+    let timer = null;
+    ydoc.on('update', () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => persistYDoc(docName, ydoc), 250);
+    });
+  },
+  writeState: async (docName, ydoc) => {
+    persistYDoc(docName, ydoc);
+  }
+});
+
+function sortMilestones(arr) {
+  return [...arr].sort((a, b) => {
+    const numA = parseInt(String(a.id || '').replace(/\D/g, ''), 10) || 0;
+    const numB = parseInt(String(b.id || '').replace(/\D/g, ''), 10) || 0;
+    return numA - numB || String(a.id).localeCompare(String(b.id));
+  });
+}
+
+function getLiveDoc(room = ROOM_NAME) {
+  return wsUtils.getYDoc(room, true);
+}
+
+function getMilestones(room = ROOM_NAME) {
+  const doc = getLiveDoc(room);
+  const yMap = doc.getMap('milestones');
+  return sortMilestones(Array.from(yMap.values()));
+}
+
+function replaceMilestonesInDoc(milestones, room = ROOM_NAME) {
+  const doc = getLiveDoc(room);
+  const yMap = doc.getMap('milestones');
+  doc.transact(() => {
+    yMap.clear();
+    for (const m of milestones) {
+      yMap.set(m.id, m);
+    }
+  });
+  persistYDoc(room, doc);
+  return sortMilestones(Array.from(yMap.values()));
+}
+
+// --- Local Secrets / Integration Config Bridge ---
+function loadIntegrationSecrets() {
+  let fileCfg = {};
+  if (fs.existsSync(SECRETS_FILE)) {
+    try {
+      fileCfg = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
+    } catch {}
+  }
+  return {
+    github: {
+      token: process.env.GITHUB_TOKEN || fileCfg?.github?.token || '',
+      repo: process.env.GITHUB_REPO || fileCfg?.github?.repo || ''
+    },
+    notion: {
+      token: process.env.NOTION_TOKEN || fileCfg?.notion?.token || '',
+      databaseId: process.env.NOTION_DATABASE_ID || fileCfg?.notion?.databaseId || ''
+    },
+    projectName: fileCfg?.projectName || 'Hotaru Project',
+    targetLaunchDate: fileCfg?.targetLaunchDate || ''
+  };
+}
+
+function saveIntegrationSecrets(patch) {
+  const curr = loadIntegrationSecrets();
+  const next = {
+    github: { ...curr.github, ...(patch.github || {}) },
+    notion: { ...curr.notion, ...(patch.notion || {}) },
+    projectName: patch.projectName || curr.projectName,
+    targetLaunchDate: patch.targetLaunchDate ?? curr.targetLaunchDate
+  };
+  fs.writeFileSync(SECRETS_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
+  return next;
+}
+
+// --- Cached Notion Preview Gate State ---
+let lastNotionPreview = null;
+
+// --- Shared Backend Implementation for REST + Streamable HTTP MCP ---
+const backend = {
+  async listMilestones() {
+    return getMilestones();
+  },
+
+  async getBriefingMarkdown() {
+    const cfg = loadIntegrationSecrets();
+    const milestones = getMilestones();
+    return generateProjectBriefingMarkdown(cfg.projectName, milestones, cfg.targetLaunchDate || undefined);
+  },
+
+  async createMilestone(input) {
+    const milestones = getMilestones();
+    const maxNum = milestones.reduce((max, m) => {
+      const n = parseInt(String(m.id).replace(/\D/g, ''), 10);
+      return Number.isNaN(n) ? max : Math.max(max, n);
+    }, 0);
+    const id = input.id && !milestones.some(m => m.id === input.id) ? input.id : `M${maxNum + 1}`;
+    const preds = input.predecessors || [];
+    for (const pId of preds) {
+      if (!milestones.some(m => m.id === pId)) {
+        throw new Error(`선행 마일스톤 '${pId}'가 존재하지 않습니다. 현재 마일스톤 ID 목록: ${milestones.map(m => m.id).join(', ') || '없음'}`);
+      }
+      const cycle = findCyclePath(milestones, id, pId);
+      if (cycle) {
+        throw new Error(`순환 의존성 오류: '${pId} -> ${id}' 연결 시 순환(${cycle.join(' -> ')})이 발생합니다. predecessors에서 '${pId}'를 제외하고 다시 시도하세요.`);
+      }
+    }
+    const now = new Date().toISOString();
+    const created = {
+      id,
+      title: input.title.trim(),
+      owner: input.owner || '미지정',
+      status: input.status || 'on_track',
+      startDate: input.startDate,
+      endDate: input.isDiamond ? input.startDate : input.endDate,
+      isDiamond: Boolean(input.isDiamond),
+      predecessors: preds,
+      briefing: input.briefing || '',
+      subtasks: [{ id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title: '세부 실행 계획 수립', done: false }],
+      blockers: [],
+      updatedAt: now
+    };
+    const next = [...milestones, created];
+    const preDates = {};
+    milestones.forEach(m => { preDates[m.id] = { startDate: m.startDate, endDate: m.endDate }; });
+    if (preds.length > 0) propagateCascade(next, preds, preDates);
+    let finalMilestone = next.find(m => m.id === id) || created;
+    const syncWarnings = [];
+
+    if (input.syncToGitHub) {
+      const cfg = loadIntegrationSecrets();
+      if (cfg.github.token && cfg.github.repo) {
+        try {
+          const ghRes = await pushMilestoneToGitHubOnServer(cfg.github.token, cfg.github.repo, finalMilestone, next);
+          finalMilestone = {
+            ...finalMilestone,
+            githubIssueNumber: ghRes.issueNumber,
+            githubIssueUrl: ghRes.issueUrl,
+            githubUpdatedAt: ghRes.updatedAt || new Date().toISOString(),
+            githubSyncedHash: ghRes.syncedHash,
+            externalSyncSource: 'github'
+          };
+          finalMilestone.baseSnapshot = createBaseSnapshot(finalMilestone);
+        } catch (err) {
+          syncWarnings.push(`GitHub 반영 실패: ${err.message}`);
+        }
+      } else {
+        syncWarnings.push('GitHub 연동 설정이 없어 반영을 건너뛰었습니다.');
+      }
+    }
+
+    if (input.syncToNotion) {
+      const cfg = loadIntegrationSecrets();
+      if (cfg.notion.token && cfg.notion.databaseId) {
+        try {
+          const ntRes = await pushMilestoneToNotionOnServer(cfg.notion.token, cfg.notion.databaseId, finalMilestone);
+          finalMilestone = {
+            ...finalMilestone,
+            notionPageId: ntRes.pageId,
+            notionPageUrl: ntRes.pageUrl,
+            notionLastEditedTime: ntRes.lastEditedTime,
+            notionSyncedHash: ntRes.syncedHash,
+            externalSyncSource: finalMilestone.externalSyncSource || 'notion'
+          };
+          finalMilestone.baseSnapshot = createBaseSnapshot(finalMilestone);
+        } catch (err) {
+          syncWarnings.push(`Notion 반영 실패: ${err.message}`);
+        }
+      } else {
+        syncWarnings.push('Notion 연동 설정이 없어 반영을 건너뛰었습니다.');
+      }
+    }
+
+    const finalNext = next.map(m => (m.id === finalMilestone.id ? finalMilestone : m));
+    replaceMilestonesInDoc(finalNext);
+    return syncWarnings.length > 0 ? { ...finalMilestone, syncWarnings } : finalMilestone;
+  },
+
+  async simulateShift(milestoneId, deltaDays, mode = 'move') {
+    const milestones = getMilestones();
+    const cloned = JSON.parse(JSON.stringify(milestones));
+    const target = cloned.find(m => m.id === milestoneId);
+    if (!target) {
+      throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ')}`);
+    }
+    const preDates = {};
+    cloned.forEach(m => { preDates[m.id] = { startDate: m.startDate, endDate: m.endDate }; });
+    if (mode === 'resize') {
+      target.endDate = addDays(target.endDate, deltaDays);
+      if (target.endDate < target.startDate) target.endDate = target.startDate;
+    } else {
+      target.startDate = addDays(target.startDate, deltaDays);
+      target.endDate = addDays(target.endDate, deltaDays);
+    }
+    const cascadeEffects = propagateCascade(cloned, [milestoneId], preDates);
+    return {
+      milestoneId,
+      shiftedTarget: target,
+      cascadeEffects,
+      affectedMilestones: cloned.filter(m => m.id === milestoneId || cascadeEffects[m.id])
+    };
+  },
+
+  async updateMilestone(milestoneId, patch) {
+    const milestones = getMilestones();
+    const cloned = JSON.parse(JSON.stringify(milestones));
+    const idx = cloned.findIndex(m => m.id === milestoneId);
+    if (idx === -1) {
+      throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ')}`);
+    }
+
+    if (patch.predecessors) {
+      for (const pId of patch.predecessors) {
+        if (!cloned.some(m => m.id === pId)) {
+          throw new Error(`선행 마일스톤 '${pId}'가 존재하지 않습니다.`);
+        }
+        const cycle = findCyclePath(cloned, milestoneId, pId);
+        if (cycle) {
+          throw new Error(`${pId} -> ${milestoneId} 추가 시 ${cycle.join(' -> ')} 순환 의존성이 발생합니다. '${pId}' 대신 선행 관계가 없는 마일스톤을 지정하세요.`);
+        }
+      }
+    }
+
+    const preDates = {};
+    cloned.forEach(m => { preDates[m.id] = { startDate: m.startDate, endDate: m.endDate }; });
+
+    const { autoCascade = true, ...fields } = patch;
+    const cleanPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    cloned[idx] = {
+      ...cloned[idx],
+      ...cleanPatch,
+      updatedAt: new Date().toISOString()
+    };
+
+    let cascadeEffects = {};
+    if (autoCascade && (cleanPatch.startDate || cleanPatch.endDate || cleanPatch.predecessors)) {
+      cascadeEffects = propagateCascade(cloned, [milestoneId], preDates);
+    }
+    replaceMilestonesInDoc(cloned);
+    return { milestone: cloned[idx], cascadeEffects };
+  },
+
+  async deleteMilestone(milestoneId) {
+    const milestones = getMilestones();
+    const filtered = milestones
+      .filter(m => m.id !== milestoneId)
+      .map(m => ({ ...m, predecessors: (m.predecessors || []).filter(p => p !== milestoneId) }));
+    replaceMilestonesInDoc(filtered);
+    return { deletedId: milestoneId, remaining: filtered.length };
+  },
+
+  async manageSubtask({ milestoneId, action, subtaskId, title, done }) {
+    const milestones = getMilestones();
+    const idx = milestones.findIndex(m => m.id === milestoneId);
+    if (idx === -1) throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다.`);
+    const target = { ...milestones[idx], subtasks: [...(milestones[idx].subtasks || [])] };
+    if (action === 'add') {
+      if (!title) throw new Error('서브태스크 추가 시 title이 필요합니다.');
+      target.subtasks.push({
+        id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: title.trim(),
+        done: Boolean(done)
+      });
+    } else if (action === 'toggle') {
+      target.subtasks = target.subtasks.map(s => (s.id === subtaskId ? { ...s, done: done ?? !s.done } : s));
+    } else if (action === 'delete') {
+      target.subtasks = target.subtasks.filter(s => s.id !== subtaskId);
+    }
+    target.updatedAt = new Date().toISOString();
+    milestones[idx] = target;
+    replaceMilestonesInDoc(milestones);
+    return target;
+  },
+
+  async manageBlocker({ milestoneId, action, blockerId, tag, category, mention, author, message }) {
+    const milestones = getMilestones();
+    const idx = milestones.findIndex(m => m.id === milestoneId);
+    if (idx === -1) throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다.`);
+    const target = { ...milestones[idx], blockers: [...(milestones[idx].blockers || [])] };
+    if (action === 'add') {
+      if (!message) throw new Error('블로커 등록 시 message가 필요합니다.');
+      target.blockers.unshift({
+        id: `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        tag: tag || '블로커 발생',
+        category: category || '일반',
+        mention: mention || 'PM',
+        author: author || 'AI Agent',
+        message,
+        createdAt: new Date().toISOString(),
+        resolved: false
+      });
+      if ((tag || '블로커 발생') === '블로커 발생' && target.status === 'on_track') {
+        target.status = 'at_risk';
+      }
+    } else if (action === 'resolve') {
+      target.blockers = target.blockers.map(b => (b.id === blockerId ? { ...b, resolved: true } : b));
+    }
+    target.updatedAt = new Date().toISOString();
+    milestones[idx] = target;
+    replaceMilestonesInDoc(milestones);
+    return target;
+  },
+
+  async syncGitHub({ mode = 'bidirectional', selectedIds, policy = 'latest', pushLocalChanges = true } = {}) {
+    const cfg = loadIntegrationSecrets();
+    if (!cfg.github.token || !cfg.github.repo) {
+      throw new Error('GitHub 토큰 또는 저장소가 설정되지 않았습니다. 앱 설정 또는 secrets.local.json/환경변수를 확인하세요.');
+    }
+    const milestones = getMilestones();
+    if (mode === 'preview') {
+      return previewGitHubOnServer(cfg.github.token, cfg.github.repo, milestones, 'Hotaru', policy);
+    }
+    if (mode === 'pull') {
+      const preview = await previewGitHubOnServer(cfg.github.token, cfg.github.repo, milestones, 'Hotaru', policy);
+      const selectedSet = selectedIds && selectedIds.length > 0 ? new Set(selectedIds) : null;
+      const toApply = preview.pullItems.filter(item => !selectedSet || selectedSet.has(item.id));
+      const working = JSON.parse(JSON.stringify(milestones));
+      for (const item of toApply) {
+        if (!item.proposedMilestone) continue;
+        const stamped = {
+          ...item.proposedMilestone,
+          githubSyncedHash: computeMilestoneSyncHash(item.proposedMilestone),
+          baseSnapshot: createBaseSnapshot(item.proposedMilestone),
+          updatedAt: new Date().toISOString()
+        };
+        const idx = working.findIndex(m => m.id === stamped.id || (stamped.githubIssueNumber && m.githubIssueNumber === stamped.githubIssueNumber));
+        if (idx !== -1) working[idx] = stamped;
+        else working.push(stamped);
+      }
+      replaceMilestonesInDoc(working);
+      return { mergedMilestones: working, importedCount: toApply.filter(i => i.action === 'create').length, updatedCount: toApply.filter(i => i.action !== 'create').length, pushedCount: 0 };
+    }
+    if (mode === 'push') {
+      const res = await pushSelectedToGitHubOnServer(cfg.github.token, cfg.github.repo, milestones, selectedIds);
+      replaceMilestonesInDoc(res.mergedMilestones);
+      return { ...res, importedCount: 0, updatedCount: 0 };
+    }
+    const res = await syncGitHubOnServer(cfg.github.token, cfg.github.repo, milestones, 'Hotaru', policy, pushLocalChanges);
+    replaceMilestonesInDoc(res.mergedMilestones);
+    return res;
+  },
+
+  async syncNotion({ mode, selectedIds, policy = 'latest' }) {
+    const cfg = loadIntegrationSecrets();
+    if (!cfg.notion.token || !cfg.notion.databaseId) {
+      throw new Error('Notion 토큰 또는 Database ID가 설정되지 않았습니다.');
+    }
+    const milestones = getMilestones();
+    if (mode === 'preview_pull') {
+      lastNotionPreview = await previewNotionOnServer(cfg.notion.token, cfg.notion.databaseId, milestones, 'Hotaru', policy);
+      return lastNotionPreview;
+    }
+    if (mode === 'apply_pull') {
+      if (!lastNotionPreview) {
+        lastNotionPreview = await previewNotionOnServer(cfg.notion.token, cfg.notion.databaseId, milestones, 'Hotaru', policy);
+      }
+      const toApply = lastNotionPreview.items.filter(item => {
+        if (item.validationErrors.length > 0 || item.action === 'unchanged') return false;
+        return !selectedIds || selectedIds.length === 0 || selectedIds.includes(item.id);
+      });
+      const working = JSON.parse(JSON.stringify(milestones));
+      const preDates = {};
+      working.forEach(m => { preDates[m.id] = { startDate: m.startDate, endDate: m.endDate }; });
+      const changedIds = [];
+      for (const item of toApply) {
+        const stamped = {
+          ...item.proposedMilestone,
+          notionSyncedHash: computeMilestoneSyncHash(item.proposedMilestone),
+          baseSnapshot: createBaseSnapshot(item.proposedMilestone),
+          updatedAt: new Date().toISOString()
+        };
+        const idx = working.findIndex(m => m.id === stamped.id || (stamped.notionPageId && m.notionPageId === stamped.notionPageId));
+        if (idx !== -1) working[idx] = stamped;
+        else working.push(stamped);
+        changedIds.push(stamped.id);
+      }
+      const cascadeInfo = changedIds.length > 0 ? propagateCascade(working, changedIds, preDates) : {};
+      replaceMilestonesInDoc(working);
+      return { appliedCount: changedIds.length, cascadeInfo };
+    }
+    if (mode === 'push_app') {
+      const res = selectedIds && selectedIds.length > 0
+        ? await pushSelectedToNotionOnServer(cfg.notion.token, cfg.notion.databaseId, milestones, selectedIds)
+        : await pushAllToNotionOnServer(cfg.notion.token, cfg.notion.databaseId, milestones);
+      replaceMilestonesInDoc(res.updatedMilestones);
+      return { pushedCount: res.pushedCount };
+    }
+    throw new Error(`지원하지 않는 Notion sync mode: ${mode}`);
+  }
+};
+
+// --- HTTP Helpers ---
+function tokenMatches(candidate) {
+  if (!candidate) return false;
+  const a = Buffer.from(String(candidate));
+  const b = Buffer.from(SYNC_API_TOKEN);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * HTTP requests must use `Authorization: Bearer <token>`.
+ * The `?token=` query form is accepted only for WebSocket upgrades, because browsers cannot set headers there.
+ */
+function isAuthorized(req, { allowQueryToken = false } = {}) {
+  if (!SYNC_API_TOKEN) return true;
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ') && tokenMatches(auth.slice('Bearer '.length).trim())) return true;
+  if (allowQueryToken) {
+    try {
+      const url = new URL(req.url || '/', 'http://localhost');
+      if (tokenMatches(url.searchParams.get('token'))) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function isAllowedOrigin(req) {
+  const origin = req.headers.origin;
+  return !origin || ALLOWED_ORIGINS.has(origin);
+}
+
+function applyCorsHeaders(req, res) {
+  const origin = req.headers.origin;
+  if (!origin || !ALLOWED_ORIGINS.has(origin)) return;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+// --- Streamable HTTP MCP Session Store ---
+const mcpTransports = new Map();
+
+async function handleMcpRequest(req, res) {
+  const sessionId = req.headers['mcp-session-id'];
+  if (sessionId && mcpTransports.has(sessionId)) {
+    const transport = mcpTransports.get(sessionId);
+    const body = req.method === 'POST' ? await readJsonBody(req) : undefined;
+    await transport.handleRequest(req, res, body);
+    return;
+  }
+
+  if (req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      onsessioninitialized: (sid) => {
+        mcpTransports.set(sid, transport);
+      }
+    });
+    transport.onclose = () => {
+      if (transport.sessionId) mcpTransports.delete(transport.sessionId);
+    };
+    const mcpServer = new McpServer({ name: 'hotaru-mcp', version: '1.0.0' });
+    registerHorizonMcpTools(mcpServer, backend);
+    await mcpServer.connect(transport);
+    await transport.handleRequest(req, res, body);
+    return;
+  }
+
+  sendJson(res, 400, { error: '유효한 MCP 세션 ID가 없거나 초기화되지 않았습니다.' });
+}
+
+// --- HTTP Server ---
+const server = http.createServer(async (req, res) => {
+  // Block drive-by requests from arbitrary web pages (incl. DNS rebinding) before doing anything else.
+  if (!isAllowedOrigin(req)) {
+    return sendJson(res, 403, { error: 'Origin not allowed' });
+  }
+  applyCorsHeaders(req, res);
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+
+  if (pathname === '/' || pathname === '/api/health') {
+    return sendJson(res, 200, {
+      ok: true,
+      service: 'Hotaru Tailscale Sync & MCP Host',
+      authEnabled: Boolean(SYNC_API_TOKEN),
+      mcpEndpoint: '/mcp'
+    });
+  }
+
+  if (pathname.startsWith('/api/') || pathname === '/mcp') {
+    if (!isAuthorized(req)) {
+      return sendJson(res, 401, { error: 'Bearer SYNC_API_TOKEN 인증이 필요합니다.' });
+    }
+  }
+
+  try {
+    if (pathname === '/mcp') {
+      await handleMcpRequest(req, res);
+      return;
+    }
+
+    if (pathname === '/api/briefing' && req.method === 'GET') {
+      const markdown = await backend.getBriefingMarkdown();
+      return sendJson(res, 200, { markdown });
+    }
+
+    if (pathname === '/api/milestones' && req.method === 'GET') {
+      return sendJson(res, 200, { milestones: getMilestones() });
+    }
+
+    if (pathname === '/api/milestones' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const created = await backend.createMilestone(body);
+      return sendJson(res, 201, { milestone: created });
+    }
+
+    if (pathname === '/api/simulate' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const sim = await backend.simulateShift(body.milestoneId, Number(body.deltaDays || 0), body.mode || 'move');
+      return sendJson(res, 200, sim);
+    }
+
+    const milestoneMatch = pathname.match(/^\/api\/milestones\/([^/]+)$/);
+    if (milestoneMatch) {
+      const id = decodeURIComponent(milestoneMatch[1]);
+      if (req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const updated = await backend.updateMilestone(id, body);
+        return sendJson(res, 200, updated);
+      }
+      if (req.method === 'DELETE') {
+        const deleted = await backend.deleteMilestone(id);
+        return sendJson(res, 200, deleted);
+      }
+    }
+
+    if (pathname === '/api/subtasks' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const updated = await backend.manageSubtask(body);
+      return sendJson(res, 200, { milestone: updated });
+    }
+
+    if (pathname === '/api/blockers' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const updated = await backend.manageBlocker(body);
+      return sendJson(res, 200, { milestone: updated });
+    }
+
+    if (pathname === '/api/integrations/config' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      saveIntegrationSecrets(body);
+      return sendJson(res, 200, { ok: true, saved: true });
+    }
+
+    if (pathname === '/api/integrations/status' && req.method === 'GET') {
+      const cfg = loadIntegrationSecrets();
+      return sendJson(res, 200, {
+        ok: true,
+        githubConfigured: Boolean(cfg.github.token && cfg.github.repo),
+        githubRepo: cfg.github.repo || '',
+        notionConfigured: Boolean(cfg.notion.token && cfg.notion.databaseId),
+        projectName: cfg.projectName
+      });
+    }
+
+    if (pathname === '/api/sync/github' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await backend.syncGitHub(body);
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/api/sync/notion/preview' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await backend.syncNotion({ mode: 'preview_pull', policy: body.policy });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/api/sync/notion/apply' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await backend.syncNotion({ mode: 'apply_pull', selectedIds: body.selectedIds, policy: body.policy });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/api/sync/notion/push' && req.method === 'POST') {
+      const result = await backend.syncNotion({ mode: 'push_app' });
+      return sendJson(res, 200, result);
+    }
+
+    sendJson(res, 404, { error: 'Not Found' });
+  } catch (err) {
+    sendJson(res, 400, { error: err?.message || 'Bad Request' });
+  }
+});
+
+// --- WebSocket CRDT Server ---
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (request, socket, head) => {
+  if (!isAllowedOrigin(request)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (!isAuthorized(request, { allowQueryToken: true })) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(request, socket, head, (ws) => {
+    wss.emit('connection', ws, request);
+  });
+});
+
+wss.on('connection', (conn, req) => {
+  wsUtils.setupWSConnection(conn, req, { gc: true });
+});
+
+// Pre-bind default room on boot so persistence loads immediately
+getLiveDoc(ROOM_NAME);
+
+server.listen(PORT, HOST, () => {
+  console.log(`[Hotaru Sync & MCP Server] listening on http://${HOST}:${PORT}`);
+  console.log(`  - WebSocket CRDT : ws://${HOST}:${PORT}/${ROOM_NAME}`);
+  console.log(`  - MCP Streamable : http://${HOST}:${PORT}/mcp`);
+  console.log(`  - Data Directory : ${DATA_DIR}`);
+  if (!SYNC_API_TOKEN) {
+    console.log('  - Auth           : disabled (loopback only)');
+  } else if (SYNC_TOKEN_GENERATED) {
+    console.log(`  - Auth           : Bearer token required (generated, see ${TOKEN_FILE})`);
+  } else {
+    console.log('  - Auth           : Bearer token required (SYNC_API_TOKEN)');
+  }
+});

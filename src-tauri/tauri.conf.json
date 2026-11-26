@@ -1,0 +1,93 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Hotaru",
+  "version": "1.0.2",
+  "identifier": "com.hotaru.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build:desktop",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Hotaru - 협업 마일스톤 관리",
+        "width": 1600,
+        "height": 960,
+        "minWidth": 1100,
+        "minHeight": 720,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:* ws://127.0.0.1:* ws://100.*:* http://localhost:* http://127.0.0.1:* http://100.*:*"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "createUpdaterArtifacts": true,
+    "publisher": "Hotaru",
+    "copyright": "Copyright © 2026 Hotaru",
+    "licenseFile": "../LICENSE",
+    "shortDescription": "협업 마일스톤 관리 및 Tailscale/MCP 통합 워크스페이스",
+    "longDescription": "Hotaru는 실시간 CRDT 동기화, 간트 타임라인 시뮬레이션, GitHub/Notion 양방향 연동 및 MCP AI 브리지를 제공하는 데스크톱 마일스톤 워크스페이스입니다.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/server/*.cjs"
+    ],
+    "externalBin": [
+      "binaries/hotaru-node"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "gantt"
+        ],
+        "name": "Hotaru Project File",
+        "description": "Hotaru 마일스톤 프로젝트 파일",
+        "mimeType": "application/json"
+      }
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "both",
+        "languages": [
+          "Korean",
+          "English"
+        ],
+        "displayLanguageSelector": true,
+        "compression": "lzma",
+        "startMenuFolder": "Hotaru",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "nsis/header.bmp",
+        "sidebarImage": "nsis/sidebar.bmp",
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZEMUFCNDk0NTU4NEQyN0QKUldSOTBvUlZsTFFhYlI0VVk5MmVMcFVIQk5ZSVRHYXo3UnozNVh6a0FhOUNnVlFKQ216OFRzV3AK",
+      "endpoints": [
+        "https://github.com/LuNaU1F320/hotaru-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}
