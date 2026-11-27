@@ -150,7 +150,7 @@ export function registerHorizonMcpTools(server, backend) {
       inputSchema: {
         id: z.string().optional().describe('직접 지정할 ID (예: "M7"). 생략 시 자동 채번'),
         title: z.string().min(1).describe('마일스톤 제목'),
-        owner: z.string().optional().default('미지정').describe('담당자'),
+        owner: z.string().optional().describe('담당자. 생략 시 현재 앱에 접속한 계정(프로필 닉네임)으로 지정'),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('시작일 (YYYY-MM-DD)'),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('종료일 (YYYY-MM-DD)'),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional().default('on_track'),
@@ -280,7 +280,8 @@ export function registerHorizonMcpTools(server, backend) {
           const link = buildPlanDocLinkFromFile({
             repoRoot: repoRoot || process.env.HORIZON_REPO_ROOT,
             relativePath: normalizedPath,
-            shareBody
+            shareBody,
+            ...(await backend.getCurrentUserName?.().then(n => (n ? { author: n } : {})) ?? {})
           });
           next = [...others, link];
           label = others.length === current.length ? '연결' : '갱신';
@@ -337,7 +338,7 @@ export function registerHorizonMcpTools(server, backend) {
         tag: z.enum(['진행 중', '블로커 발생', '검토 대기']).optional().default('블로커 발생'),
         category: z.string().optional().default('일정/의존성'),
         mention: z.string().optional().default('PM'),
-        author: z.string().optional().default('AI Agent'),
+        author: z.string().optional().describe('작성자. 생략 시 현재 앱에 접속한 계정(프로필 닉네임)'),
         message: z.string().optional().describe('add 시 블로커 상세 내용')
       }
     },

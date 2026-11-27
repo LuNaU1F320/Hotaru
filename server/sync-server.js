@@ -191,7 +191,8 @@ function loadIntegrationSecrets() {
       databaseId: process.env.NOTION_DATABASE_ID || fileCfg?.notion?.databaseId || ''
     },
     projectName: fileCfg?.projectName || 'Hotaru Project',
-    targetLaunchDate: fileCfg?.targetLaunchDate || ''
+    targetLaunchDate: fileCfg?.targetLaunchDate || '',
+    currentUserName: fileCfg?.currentUserName || ''
   };
 }
 
@@ -201,7 +202,8 @@ function saveIntegrationSecrets(patch) {
     github: { ...curr.github, ...(patch.github || {}) },
     notion: { ...curr.notion, ...(patch.notion || {}) },
     projectName: patch.projectName || curr.projectName,
-    targetLaunchDate: patch.targetLaunchDate ?? curr.targetLaunchDate
+    targetLaunchDate: patch.targetLaunchDate ?? curr.targetLaunchDate,
+    currentUserName: String(patch.currentUserName || '').trim() || curr.currentUserName
   };
   fs.writeFileSync(SECRETS_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
   return next;
@@ -214,6 +216,10 @@ let lastNotionPreview = null;
 const backend = {
   async listMilestones() {
     return getMilestones();
+  },
+
+  async getCurrentUserName() {
+    return loadIntegrationSecrets().currentUserName || '';
   },
 
   async getBriefingMarkdown() {
@@ -244,7 +250,7 @@ const backend = {
     const created = {
       id,
       title: input.title.trim(),
-      owner: input.owner || '미지정',
+      owner: input.owner || loadIntegrationSecrets().currentUserName || '미지정',
       status: input.status || 'on_track',
       startDate: input.startDate,
       endDate: input.isDiamond ? input.startDate : input.endDate,
@@ -422,7 +428,7 @@ const backend = {
         tag: tag || '블로커 발생',
         category: category || '일반',
         mention: mention || 'PM',
-        author: author || 'AI Agent',
+        author: author || loadIntegrationSecrets().currentUserName || '알 수 없음',
         message,
         createdAt: new Date().toISOString(),
         resolved: false
@@ -709,7 +715,8 @@ const server = http.createServer(async (req, res) => {
         githubConfigured: Boolean(cfg.github.token && cfg.github.repo),
         githubRepo: cfg.github.repo || '',
         notionConfigured: Boolean(cfg.notion.token && cfg.notion.databaseId),
-        projectName: cfg.projectName
+        projectName: cfg.projectName,
+        currentUserName: cfg.currentUserName
       });
     }
 

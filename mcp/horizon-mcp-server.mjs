@@ -40,6 +40,10 @@ const remoteBackend = {
     const data = await bridgeRequest('/api/milestones');
     return data.milestones || [];
   },
+  async getCurrentUserName() {
+    const data = await bridgeRequest('/api/integrations/status');
+    return data.currentUserName || '';
+  },
   async getBriefingMarkdown() {
     const data = await bridgeRequest('/api/briefing');
     return data.markdown || '';

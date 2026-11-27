@@ -308,6 +308,9 @@ async function pushConfigToSyncBridge(
       body: JSON.stringify({
         github: { token: settings.github.token, repo: settings.github.repo },
         notion: { token: settings.notion.token, databaseId: settings.notion.databaseId },
+        ...(useMilestoneStore.getState().userProfile?.nickname
+          ? { currentUserName: useMilestoneStore.getState().userProfile!.nickname }
+          : {}),
         ...(project
           ? { projectName: project.name, targetLaunchDate: project.targetLaunchDate }
           : {})
@@ -492,6 +495,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       projects,
       currentView: 'project_hub'
     });
+    void pushConfigToSyncBridge(get().integrationSettings, get().currentProject);
   },
 
   updateProfile: (partial: Partial<UserProfile>) => {
