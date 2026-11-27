@@ -69,7 +69,7 @@ if ($exe -and $sig) {
     platforms = @{
       "windows-x86_64" = @{
         signature = $sigText
-        url = "https://github.com/LuNaU1F320/hotaru-releases/releases/download/v$version/$($exe.Name)"
+        url = "https://github.com/LuNaU1F320/Hotaru/releases/download/v$version/$($exe.Name)"
       }
     }
   } | ConvertTo-Json -Depth 4

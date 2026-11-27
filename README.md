@@ -18,7 +18,7 @@
 
 ## 설치
 
-1. [Releases](https://github.com/LuNaU1F320/hotaru-releases/releases/latest)에서 `Hotaru_<버전>_x64-setup.exe`를 내려받습니다.
+1. [Releases](https://github.com/LuNaU1F320/Hotaru/releases/latest)에서 `Hotaru_<버전>_x64-setup.exe`를 내려받습니다.
 2. 설치 파일을 실행합니다.
    - "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다.
 3. 설치 언어, 라이선스 동의, 설치 대상(현재 사용자 / 모든 사용자)과 경로를 선택하면 끝입니다.
