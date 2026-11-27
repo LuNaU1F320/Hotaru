@@ -81,7 +81,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZEMUFCNDk0NTU4NEQyN0QKUldSOTBvUlZsTFFhYlI0VVk5MmVMcFVIQk5ZSVRHYXo3UnozNVh6a0FhOUNnVlFKQ216OFRzV3AK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFCQTVCQjA3NTE3RTIwOUIKUldTYklINVJCN3VsR3drL01tNTR0cUVudzE5UTNBNG1LbW1KVjIyVGk0YWpNMzZZRWZqWlNXRncK",
       "endpoints": [
         "https://github.com/LuNaU1F320/Hotaru/releases/latest/download/latest.json"
       ],
