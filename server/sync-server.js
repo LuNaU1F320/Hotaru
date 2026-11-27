@@ -17,6 +17,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   addDays,
+  assertValidStage,
   computeMilestoneSyncHash,
   createBaseSnapshot,
   findCyclePath,
@@ -228,6 +229,7 @@ const backend = {
       return Number.isNaN(n) ? max : Math.max(max, n);
     }, 0);
     const id = input.id && !milestones.some(m => m.id === input.id) ? input.id : `M${maxNum + 1}`;
+    assertValidStage(input.stage);
     const preds = input.predecessors || [];
     for (const pId of preds) {
       if (!milestones.some(m => m.id === pId)) {
@@ -248,6 +250,7 @@ const backend = {
       endDate: input.isDiamond ? input.startDate : input.endDate,
       isDiamond: Boolean(input.isDiamond),
       predecessors: preds,
+      ...(input.stage ? { stage: input.stage } : {}),
       briefing: input.briefing || '',
       subtasks: [{ id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title: '세부 실행 계획 수립', done: false }],
       blockers: [],
@@ -341,6 +344,8 @@ const backend = {
     if (idx === -1) {
       throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ')}`);
     }
+
+    assertValidStage(patch.stage);
 
     if (patch.predecessors) {
       for (const pId of patch.predecessors) {

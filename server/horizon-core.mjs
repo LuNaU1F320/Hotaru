@@ -106,6 +106,25 @@ export function propagateCascade(milestones, sourceIds, preChangeDates) {
   return cascadeEffects;
 }
 
+// --- Workflow stage (Kanban columns) ---
+export const MILESTONE_STAGES = ['todo', 'in_progress', 'review', 'done'];
+
+/** Same rule as getMilestoneStage in src/utils/milestoneStage.ts. */
+export function deriveStage(m, today = getTodayStr()) {
+  if (MILESTONE_STAGES.includes(m.stage)) return m.stage;
+  const subtasks = m.subtasks || [];
+  if (subtasks.length > 0 && subtasks.every(s => s.done)) return 'done';
+  if (m.startDate && m.startDate <= today) return 'in_progress';
+  return 'todo';
+}
+
+export function assertValidStage(stage) {
+  if (stage === undefined) return;
+  if (!MILESTONE_STAGES.includes(stage)) {
+    throw new Error(`stage '${stage}'는 유효하지 않습니다. 허용값: ${MILESTONE_STAGES.join(', ')}`);
+  }
+}
+
 export function deterministicHash(input) {
   let h1 = 0x811c9dc5;
   let h2 = 0x811c9dc5 ^ 0x9e3779b9;

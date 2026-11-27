@@ -117,6 +117,50 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     expect(cycleRes.isError).toBe(true);
     expect(cycleRes.content[0].text).toContain('순환');
 
+    // Kanban stage round trip
+    const stageCreate: any = await stdioClient.callTool({
+      name: 'create_milestone',
+      arguments: {
+        id: 'M3',
+        title: '디자인 검토',
+        owner: 'Design',
+        startDate: '2026-11-20',
+        endDate: '2026-11-22',
+        stage: 'review'
+      }
+    });
+    expect(stageCreate.isError).toBeFalsy();
+    expect(stageCreate.content[0].text).toContain('"stage": "review"');
+
+    const stageUpdate: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M2', stage: 'done' }
+    });
+    expect(stageUpdate.isError).toBeFalsy();
+
+    const byStage: any = await stdioClient.callTool({
+      name: 'list_milestones',
+      arguments: { stage: 'review' }
+    });
+    expect(byStage.content[0].text).toContain('조회된 마일스톤 1개');
+    expect(byStage.content[0].text).toContain('"id": "M3"');
+
+    const badStage: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M2', stage: 'blocked' }
+    });
+    expect(badStage.isError).toBe(true);
+
+    const restBad = await fetch(`http://127.0.0.1:${port}/api/milestones/M2`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stage: 'blocked' })
+    });
+    expect(restBad.status).toBe(400);
+
+    const restList = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(restList.milestones.find((m: any) => m.id === 'M2').stage).toBe('done');
+
     await stdioClient.close();
 
     // 2. Streamable HTTP MCP Client (/mcp)

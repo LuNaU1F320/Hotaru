@@ -1,0 +1,97 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Milestone } from '../../types/milestone';
+
+vi.mock('../../crdt/provider', () => ({
+  getCurrentSyncUrl: () => 'ws://127.0.0.1:1',
+  getSyncHttpBaseUrl: () => 'http://127.0.0.1:1',
+  getStoredSyncToken: () => '',
+  reconnectSyncServer: () => {},
+  onAwarenessChange: () => {},
+  onSyncStatusChange: () => {}
+}));
+vi.mock('../../crdt/awareness', () => ({
+  initAwareness: () => {},
+  setCurrentUserProfile: () => {},
+  getCurrentUserProfile: () => null,
+  setActiveEditingMilestone: () => {},
+  getActiveEditors: () => []
+}));
+
+const { useMilestoneStore } = await import('../useMilestoneStore');
+const { yMilestonesMap } = await import('../../crdt/ydoc');
+
+const ms = (id: string, overrides: Partial<Milestone> = {}): Milestone => ({
+  id,
+  title: id,
+  owner: 'PM',
+  status: 'on_track',
+  startDate: '2999-01-01',
+  endDate: '2999-01-05',
+  isDiamond: false,
+  predecessors: [],
+  subtasks: [{ id: `${id}-t`, title: 'task', done: false }],
+  blockers: [],
+  ...overrides
+});
+
+function reset(milestones: Milestone[], simulationMode = false) {
+  yMilestonesMap.clear();
+  useMilestoneStore.setState({
+    milestones,
+    currentProject: null,
+    simulationMode,
+    undoStack: [],
+    redoStack: []
+  });
+}
+
+describe('moveMilestoneOnBoard', () => {
+  beforeEach(() => reset([ms('M1'), ms('M2'), ms('M3')]));
+
+  it('moves a card, writes it to Yjs and undoes in one step', () => {
+    useMilestoneStore.getState().moveMilestoneOnBoard('M2', 'review', null);
+
+    const state = useMilestoneStore.getState();
+    expect(state.milestones.find(m => m.id === 'M2')?.stage).toBe('review');
+    expect(yMilestonesMap.get('M2')?.stage).toBe('review');
+    expect(state.undoStack).toHaveLength(1);
+
+    state.undo();
+    expect(useMilestoneStore.getState().milestones.find(m => m.id === 'M2')?.stage).toBeUndefined();
+    expect(yMilestonesMap.get('M2')?.stage).toBeUndefined();
+  });
+
+  it('reorders within a column as a single undo entry even when neighbours are renumbered', () => {
+    useMilestoneStore.getState().moveMilestoneOnBoard('M3', 'todo', 'M1');
+    const state = useMilestoneStore.getState();
+    expect(state.undoStack).toHaveLength(1);
+    expect(state.milestones.every(m => typeof m.boardRank === 'number')).toBe(true);
+  });
+
+  it('does nothing when dropped in place', () => {
+    useMilestoneStore.getState().moveMilestoneOnBoard('M1', 'todo', 'M2');
+    expect(useMilestoneStore.getState().undoStack).toHaveLength(0);
+  });
+
+  it('keeps simulation-mode moves out of Yjs and the undo stack', () => {
+    reset([ms('M1'), ms('M2')], true);
+    useMilestoneStore.getState().moveMilestoneOnBoard('M1', 'done', null);
+    const state = useMilestoneStore.getState();
+    expect(state.milestones.find(m => m.id === 'M1')?.stage).toBe('done');
+    expect(yMilestonesMap.size).toBe(0);
+    expect(state.undoStack).toHaveLength(0);
+  });
+});
+
+describe('updateMilestone (via shared commit helper)', () => {
+  beforeEach(() => reset([ms('M1'), ms('M2', { predecessors: ['M1'], startDate: '2999-01-06', endDate: '2999-01-08' })]));
+
+  it('still cascades and records undo', () => {
+    useMilestoneStore.getState().updateMilestone('M1', { endDate: '2999-01-10' }, true);
+    const state = useMilestoneStore.getState();
+    expect(state.cascadeInfo.M2).toBeDefined();
+    expect(state.milestones.find(m => m.id === 'M2')!.startDate > '2999-01-06').toBe(true);
+    expect(state.undoStack).toHaveLength(1);
+    expect(yMilestonesMap.get('M1')?.endDate).toBe('2999-01-10');
+  });
+});

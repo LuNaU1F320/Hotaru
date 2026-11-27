@@ -1,5 +1,8 @@
 export type MilestoneStatus = 'on_track' | 'at_risk' | 'delayed';
 
+/** Workflow stage shown as Kanban columns. Independent from MilestoneStatus (health). */
+export type MilestoneStage = 'todo' | 'in_progress' | 'review' | 'done';
+
 export interface Subtask {
   id: string;
   title: string;
@@ -73,6 +76,10 @@ export interface Milestone {
   /** Single link written by 1.0.1; read through getPlanDocLinks and replaced by planDocs on the next write. */
   planDoc?: PlanDocLink;
   category?: string;
+  /** Workflow stage. When missing, getMilestoneStage derives it from subtasks and dates. */
+  stage?: MilestoneStage;
+  /** Sort key inside a Kanban column (ascending). */
+  boardRank?: number;
   // External Integration links & Sync metadata
   githubIssueNumber?: number;
   githubIssueUrl?: string;

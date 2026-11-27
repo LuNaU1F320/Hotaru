@@ -1,6 +1,6 @@
 [package]
 name = "hotaru"
-version = "1.0.2"
+version = "1.1.0"
 description = "Hotaru - 협업 마일스톤 관리 및 Tailscale/MCP 통합 워크스페이스"
 authors = ["Hotaru"]
 edition = "2021"

@@ -66,6 +66,13 @@ describe('briefingFormatter', () => {
     expect(computeMilestoneSyncHash(m1)).toBe(computeMilestoneSyncHash(m2));
   });
 
+  it('keeps Kanban stage and board order out of the external sync hash and base snapshot', () => {
+    const plain = baseMilestone();
+    const moved = baseMilestone({ stage: 'review', boardRank: 1500 });
+    expect(computeMilestoneSyncHash(moved)).toBe(computeMilestoneSyncHash(plain));
+    expect(createBaseSnapshot(moved)).toEqual(createBaseSnapshot(plain));
+  });
+
   it('formats GitHub issue body and extracts briefing back cleanly', () => {
     const m = baseMilestone();
     const body = formatGitHubIssueBody(m, [m]);

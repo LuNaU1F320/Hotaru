@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import { MILESTONE_STAGES, deriveStage } from '../server/horizon-core.mjs';
+
+const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
+const stageSchema = z.enum(MILESTONE_STAGES);
 
 function okResult(text, structured) {
   return {
@@ -74,7 +78,7 @@ export function registerHorizonMcpTools(server, backend) {
           if (format === 'json') return okResult(JSON.stringify(m, null, 2));
           const md = [
             `# [${m.id}] ${m.title}`,
-            `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status}`,
+            `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status} | **단계**: ${STAGE_LABELS[deriveStage(m)]}`,
             `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
             m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
             `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
@@ -102,9 +106,10 @@ export function registerHorizonMcpTools(server, backend) {
     'list_milestones',
     {
       title: 'List Milestones',
-      description: '상태, 담당자, 활성 블로커 여부, 마감 기간으로 마일스톤을 필터링하여 조회합니다.',
+      description: '상태, 칸반 단계, 담당자, 활성 블로커 여부, 마감 기간으로 마일스톤을 필터링하여 조회합니다. 각 항목의 stage는 지정값 또는 진행률·일정으로 추정한 단계입니다.',
       inputSchema: {
-        status: z.enum(['on_track', 'at_risk', 'delayed']).optional().describe('상태 필터'),
+        status: z.enum(['on_track', 'at_risk', 'delayed']).optional().describe('상태(건강도) 필터'),
+        stage: stageSchema.optional().describe('칸반 단계 필터 (todo/in_progress/review/done)'),
         owner: z.string().optional().describe('담당자 이름(부분 일치)'),
         hasActiveBlocker: z.boolean().optional().describe('미해결 블로커 존재 여부'),
         dueBefore: z.string().optional().describe('종료일 상한 (YYYY-MM-DD)'),
@@ -113,8 +118,9 @@ export function registerHorizonMcpTools(server, backend) {
     },
     async (filters) => {
       try {
-        let items = await backend.listMilestones();
+        let items = (await backend.listMilestones()).map(m => ({ ...m, stage: deriveStage(m) }));
         if (filters.status) items = items.filter(m => m.status === filters.status);
+        if (filters.stage) items = items.filter(m => m.stage === filters.stage);
         if (filters.owner) {
           const q = filters.owner.toLowerCase();
           items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
@@ -147,6 +153,7 @@ export function registerHorizonMcpTools(server, backend) {
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('시작일 (YYYY-MM-DD)'),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('종료일 (YYYY-MM-DD)'),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional().default('on_track'),
+        stage: stageSchema.optional().describe('칸반 단계. 생략 시 진행률·일정으로 추정'),
         isDiamond: z.boolean().optional().default(false),
         predecessors: z.array(z.string()).optional().default([]),
         briefing: z.string().optional().default('').describe('작업 브리핑 및 핵심 목표'),
@@ -204,12 +211,13 @@ export function registerHorizonMcpTools(server, backend) {
     'update_milestone',
     {
       title: 'Update Milestone',
-      description: '마일스톤의 일정, 상태, 담당자, 브리핑, 선행 의존성을 수정합니다. autoCascade=true이면 후행 일정도 자동 연쇄 조정됩니다.',
+      description: '마일스톤의 일정, 상태, 칸반 단계, 담당자, 브리핑, 선행 의존성을 수정합니다. autoCascade=true이면 후행 일정도 자동 연쇄 조정됩니다.',
       inputSchema: {
         milestoneId: z.string().describe('대상 마일스톤 ID (예: "M2")'),
         title: z.string().optional(),
         owner: z.string().optional(),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional(),
+        stage: stageSchema.optional().describe('칸반 단계 (todo/in_progress/review/done)'),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         briefing: z.string().optional(),

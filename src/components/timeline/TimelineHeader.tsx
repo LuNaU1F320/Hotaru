@@ -7,37 +7,19 @@ import {
   getUtcDayOfMonth,
   getUtcMonth
 } from '../../engine/dateUtils';
-import { getUniqueCategories, getUniqueOwners } from '../../utils/milestoneFilters';
-import { Search, RotateCcw } from 'lucide-react';
+import { FilterControls } from '../common/FilterControls';
+import { ViewSwitcher } from '../common/ViewSwitcher';
 
 export const TimelineHeader: React.FC = () => {
   const {
-    milestones,
     dayWidth,
     totalDays,
     timelineStartStr,
     zoomLevel,
     setZoomLevel,
     cascadeInfo,
-    clearCascade,
-    searchQuery,
-    setSearchQuery,
-    filterOwner,
-    setFilterOwner,
-    filterFeature,
-    setFilterFeature,
-    filterTask,
-    setFilterTask,
-    resetFilters
+    clearCascade
   } = useMilestoneStore();
-
-  const owners = getUniqueOwners(milestones);
-  const categories = getUniqueCategories(milestones);
-  const hasActiveFilter =
-    Boolean(searchQuery.trim()) ||
-    filterOwner !== 'all' ||
-    filterFeature !== 'all' ||
-    filterTask !== 'all';
 
   const cascadedCount = Object.keys(cascadeInfo).length;
   const today = getTodayStr();
@@ -68,6 +50,8 @@ export const TimelineHeader: React.FC = () => {
       {/* View Switcher, Search & Toolbar */}
       <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70">
         <div className="flex flex-wrap items-center gap-3">
+          <ViewSwitcher />
+
           {/* Zoom Level Switcher */}
           <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 text-xs font-medium">
             <button
@@ -104,75 +88,7 @@ export const TimelineHeader: React.FC = () => {
             </button>
           </div>
 
-          {/* Search Bar */}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="검색..."
-              className="pl-8 pr-3 py-1 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 w-32 sm:w-40"
-            />
-          </div>
-
-          {/* Owner / Feature / Task Filters */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              aria-label="작성자 필터"
-              value={filterOwner}
-              onChange={(e) => setFilterOwner(e.target.value)}
-              className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-            >
-              <option value="all">작성자: 전체</option>
-              {owners.map(owner => (
-                <option key={owner} value={owner}>
-                  {owner}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="기능별 필터"
-              value={filterFeature}
-              onChange={(e) => setFilterFeature(e.target.value)}
-              className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-            >
-              <option value="all">기능: 전체</option>
-              {categories.map(cat => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="태스크별 필터"
-              value={filterTask}
-              onChange={(e) => setFilterTask(e.target.value)}
-              className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-            >
-              <option value="all">태스크: 전체</option>
-              <option value="on_track">정상</option>
-              <option value="at_risk">주의</option>
-              <option value="delayed">지연</option>
-              <option value="incomplete">진행 중</option>
-              <option value="completed">완료됨</option>
-              <option value="diamond">주요 기점</option>
-            </select>
-
-            {hasActiveFilter && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-xl"
-                title="필터 초기화"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>초기화</span>
-              </button>
-            )}
-          </div>
+          <FilterControls />
 
           <div className="hidden xl:flex items-center gap-3 text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" />정상</span>

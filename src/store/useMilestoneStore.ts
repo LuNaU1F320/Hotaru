@@ -14,8 +14,10 @@ import {
   NotionSyncPreviewItem,
   NotionValidationResult,
   GitHubSyncPreviewResult,
-  PlanDocLink
+  PlanDocLink,
+  MilestoneStage
 } from '../types/milestone';
+import { planBoardMove } from '../utils/milestoneStage';
 import { pushMilestoneToGitHub, closeGitHubIssue } from '../integrations/githubClient';
 import { syncFromNotion, pushMilestoneToNotion } from '../integrations/notionClient';
 import {
@@ -68,9 +70,11 @@ import {
 } from '../templates/sampleTemplates';
 
 export type AppView = 'profile_setup' | 'project_hub' | 'workspace';
+export type WorkspaceView = 'gantt' | 'kanban';
 
 interface MilestoneStoreState {
   currentView: AppView;
+  workspaceView: WorkspaceView;
   userProfile: UserProfile | null;
 
   // Project Hub State
@@ -129,6 +133,7 @@ interface MilestoneStoreState {
   closeDrawer: () => void;
   setHoveredMilestone: (id: string | null) => void;
   setZoomLevel: (level: 'day' | 'week' | 'month' | 'quarter') => void;
+  setWorkspaceView: (view: WorkspaceView) => void;
   setActiveBlockerTag: (tag: BlockerTag) => void;
   clearCascade: () => void;
   setSearchQuery: (query: string) => void;
@@ -142,6 +147,8 @@ interface MilestoneStoreState {
   updateMilestone: (id: string, partial: Partial<Milestone>, triggerCascade?: boolean) => void;
   addMilestone: (m: Milestone, predId?: string) => void;
   deleteMilestone: (id: string) => void;
+  /** Kanban move: set stage and place before `beforeId` (null = end of column). One undo step. */
+  moveMilestoneOnBoard: (id: string, toStage: MilestoneStage, beforeId: string | null) => void;
   undo: () => void;
   redo: () => void;
 
@@ -204,6 +211,68 @@ interface MilestoneStoreState {
 const STORAGE_KEY_PROFILE = 'hotaru_user_profile_v2';
 const STORAGE_KEY_PROJECTS = 'hotaru_saved_projects_v2';
 const STORAGE_KEY_INTEGRATIONS = 'hotaru_integrations_v1';
+const STORAGE_KEY_WORKSPACE_VIEW = 'hotaru_workspace_view_v1';
+
+function readWorkspaceView(): WorkspaceView {
+  try {
+    return localStorage.getItem(STORAGE_KEY_WORKSPACE_VIEW) === 'kanban' ? 'kanban' : 'gantt';
+  } catch {
+    return 'gantt';
+  }
+}
+
+type StoreGet = () => MilestoneStoreState;
+type StoreSet = (partial: Partial<MilestoneStoreState>) => void;
+
+/**
+ * Writes a new milestone list the same way every mutation does: in simulation mode only the
+ * local state changes; otherwise Yjs, the saved project list and the undo stack are updated too.
+ */
+function commitMilestones(
+  get: StoreGet,
+  set: StoreSet,
+  newMilestones: Milestone[],
+  extra: Partial<MilestoneStoreState> = {}
+): void {
+  const { milestones, simulationMode, currentProject, undoStack } = get();
+  const bounds = calculateTimelineRange(newMilestones, currentProject?.targetLaunchDate);
+
+  if (simulationMode) {
+    set({
+      ...extra,
+      milestones: newMilestones,
+      timelineStartStr: bounds.startDate,
+      totalDays: bounds.totalDays
+    });
+    return;
+  }
+
+  ydoc.transact(() => {
+    newMilestones.forEach(m => {
+      yMilestonesMap.set(m.id, m);
+    });
+  });
+
+  // Auto-save immediately to localStorage projects list
+  const { projects } = get();
+  if (currentProject) {
+    const updatedCp = { ...currentProject, milestones: newMilestones, updatedAt: getTodayStr() };
+    const updatedPj = projects.map(p => (p.id === currentProject.id ? updatedCp : p));
+    try {
+      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
+    } catch {}
+    set({ currentProject: updatedCp, projects: updatedPj });
+  }
+
+  set({
+    ...extra,
+    milestones: newMilestones,
+    timelineStartStr: bounds.startDate,
+    totalDays: bounds.totalDays,
+    undoStack: [...undoStack.slice(-20), milestones],
+    redoStack: []
+  });
+}
 
 async function pushConfigToSyncBridge(
   settings: IntegrationSettings,
@@ -264,6 +333,7 @@ const defaultIntegrationSettings: IntegrationSettings = {
 
 export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   currentView: 'profile_setup',
+  workspaceView: readWorkspaceView(),
   userProfile: null,
   projects: [],
   currentProject: null,
@@ -672,6 +742,13 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     });
   },
 
+  setWorkspaceView: (view: WorkspaceView) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_WORKSPACE_VIEW, view);
+    } catch {}
+    set({ workspaceView: view });
+  },
+
   setActiveBlockerTag: (tag: BlockerTag) => {
     set({ activeBlockerTag: tag });
   },
@@ -755,7 +832,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   updateMilestone: (id: string, partial: Partial<Milestone>, triggerCascade = false) => {
-    const { milestones, simulationMode, currentProject, undoStack } = get();
+    const { milestones } = get();
     const target = milestones.find(m => m.id === id);
     if (!target) return;
 
@@ -772,42 +849,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       cascadeResult = propagateCascade(newMilestones, [id], preDates);
     }
 
-    const bounds = calculateTimelineRange(newMilestones, currentProject?.targetLaunchDate);
-
-    if (simulationMode) {
-      set({
-        milestones: newMilestones,
-        cascadeInfo: { ...get().cascadeInfo, ...cascadeResult },
-        timelineStartStr: bounds.startDate,
-        totalDays: bounds.totalDays
-      });
-    } else {
-      ydoc.transact(() => {
-        newMilestones.forEach(m => {
-          yMilestonesMap.set(m.id, m);
-        });
-      });
-
-      // Auto-save immediately to localStorage projects list
-      const { currentProject: cp, projects: pj } = get();
-      if (cp) {
-        const updatedCp = { ...cp, milestones: newMilestones, updatedAt: getTodayStr() };
-        const updatedPj = pj.map(p => (p.id === cp.id ? updatedCp : p));
-        try {
-          localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
-        } catch {}
-        set({ currentProject: updatedCp, projects: updatedPj });
-      }
-
-      set({
-        milestones: newMilestones,
-        cascadeInfo: { ...get().cascadeInfo, ...cascadeResult },
-        timelineStartStr: bounds.startDate,
-        totalDays: bounds.totalDays,
-        undoStack: [...undoStack.slice(-20), milestones],
-        redoStack: []
-      });
-    }
+    commitMilestones(get, set, newMilestones, {
+      cascadeInfo: { ...get().cascadeInfo, ...cascadeResult }
+    });
 
     if (triggerCascade && Object.keys(cascadeResult).length > 0) {
       const affectedNames = Object.keys(cascadeResult)
@@ -872,6 +916,12 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         redoStack: []
       });
     }
+  },
+
+  moveMilestoneOnBoard: (id: string, toStage: MilestoneStage, beforeId: string | null) => {
+    const next = planBoardMove(get().milestones, id, toStage, beforeId);
+    if (!next) return;
+    commitMilestones(get, set, next);
   },
 
   deleteMilestone: (id: string) => {

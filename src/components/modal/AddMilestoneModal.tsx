@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
-import { Milestone } from '../../types/milestone';
+import { Milestone, MilestoneStage } from '../../types/milestone';
+import { STAGES, isMilestoneStage } from '../../utils/milestoneStage';
 import { MILESTONE_CATEGORIES } from '../../utils/milestoneFilters';
 import { getTodayStr, addDays } from '../../engine/dateUtils';
 import { X } from 'lucide-react';
@@ -8,9 +9,11 @@ import { X } from 'lucide-react';
 interface AddMilestoneModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Prefills the stage when opened from a Kanban column. */
+  initialStage?: MilestoneStage;
 }
 
-export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, onClose }) => {
+export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, onClose, initialStage }) => {
   const { milestones, currentProject, addMilestone } = useMilestoneStore();
   const members = currentProject?.members || [];
 
@@ -23,6 +26,11 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
   const [endDate, setEndDate] = useState(addDays(today, 5));
   const [isDiamond, setIsDiamond] = useState(false);
   const [briefing, setBriefing] = useState('');
+  const [stage, setStage] = useState<MilestoneStage | ''>(initialStage ?? '');
+
+  useEffect(() => {
+    if (isOpen) setStage(initialStage ?? '');
+  }, [isOpen, initialStage]);
 
   if (!isOpen) return null;
 
@@ -49,6 +57,7 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
       briefing: briefing.trim(),
       subtasks: [{ id: 't-' + Date.now(), title: '세부 실행 계획 수립', done: false }],
       blockers: [],
+      ...(stage ? { stage } : {}),
       updatedAt: new Date().toISOString()
     };
 
@@ -162,6 +171,20 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
             />
             주요 기점(다이아몬드 마커)으로 표시
           </label>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">단계</label>
+            <select
+              value={stage}
+              onChange={(e) => setStage(isMilestoneStage(e.target.value) ? e.target.value : '')}
+              className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
+            >
+              <option value="">자동 (진행률·일정 기준)</option>
+              {STAGES.map(s => (
+                <option key={s.id} value={s.id}>{s.label}</option>
+              ))}
+            </select>
+          </div>
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">작업 브리핑</label>
