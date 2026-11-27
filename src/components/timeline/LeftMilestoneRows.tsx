@@ -30,6 +30,7 @@ export const LeftMilestoneRows: React.FC = () => {
   return (
     <div
       data-gantt-sidebar="true"
+      data-gantt-left="true"
       className="sticky left-0 z-20 w-[270px] sm:w-[310px] shrink-0 bg-white border-r border-slate-200 shadow-[4px_0_12px_-4px_rgba(15,23,42,0.06)] cursor-default"
     >
       {/* Header */}

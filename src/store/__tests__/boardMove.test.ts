@@ -83,6 +83,21 @@ describe('moveMilestoneOnBoard', () => {
   });
 });
 
+describe('commitDrag', () => {
+  it('records the pre-drag state so undo restores the original dates', () => {
+    const before = [ms('M1')];
+    reset(before);
+    const moved = [ms('M1', { startDate: '2999-01-04', endDate: '2999-01-08' })];
+    useMilestoneStore.getState().applyDragPreview(moved, {});
+    useMilestoneStore.getState().commitDrag('M1', 3, before);
+    expect(yMilestonesMap.get('M1')?.startDate).toBe('2999-01-04');
+
+    useMilestoneStore.getState().undo();
+    expect(useMilestoneStore.getState().milestones[0].startDate).toBe('2999-01-01');
+    expect(yMilestonesMap.get('M1')?.startDate).toBe('2999-01-01');
+  });
+});
+
 describe('updateMilestone (via shared commit helper)', () => {
   beforeEach(() => reset([ms('M1'), ms('M2', { predecessors: ['M1'], startDate: '2999-01-06', endDate: '2999-01-08' })]));
 

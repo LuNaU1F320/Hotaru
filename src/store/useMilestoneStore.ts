@@ -133,6 +133,10 @@ interface MilestoneStoreState {
   closeDrawer: () => void;
   setHoveredMilestone: (id: string | null) => void;
   setZoomLevel: (level: 'day' | 'week' | 'month' | 'quarter') => void;
+  /** Zooms one notch along DAY_WIDTH_STEPS: +1 zooms in (wider days), -1 zooms out. */
+  stepDayWidth: (direction: 1 | -1) => void;
+  /** Sets an arbitrary day width (px), clamped to the supported range. */
+  setDayWidth: (width: number) => void;
   setWorkspaceView: (view: WorkspaceView) => void;
   setActiveBlockerTag: (tag: BlockerTag) => void;
   clearCascade: () => void;
@@ -154,7 +158,8 @@ interface MilestoneStoreState {
 
   // Drag interaction
   applyDragPreview: (milestones: Milestone[], cascadeInfo: Record<string, CascadeResult>) => void;
-  commitDrag: (milestoneId: string, deltaDays: number) => void;
+  /** Saves a finished drag. `before` is the state from before the drag started, recorded as one undo step. */
+  commitDrag: (milestoneId: string, deltaDays: number, before: Milestone[]) => void;
 
   // Simulation mode
   toggleSimulation: (enabled: boolean) => void;
@@ -212,6 +217,18 @@ const STORAGE_KEY_PROFILE = 'hotaru_user_profile_v2';
 const STORAGE_KEY_PROJECTS = 'hotaru_saved_projects_v2';
 const STORAGE_KEY_INTEGRATIONS = 'hotaru_integrations_v1';
 const STORAGE_KEY_WORKSPACE_VIEW = 'hotaru_workspace_view_v1';
+
+/** Day column widths (px) the timeline can step through; 54/28/14/7 are the named zoom presets. */
+export const DAY_WIDTH_STEPS = [4, 7, 10, 14, 20, 28, 36, 46, 54, 72];
+export const DAY_WIDTH_MIN = DAY_WIDTH_STEPS[0];
+export const DAY_WIDTH_MAX = DAY_WIDTH_STEPS[DAY_WIDTH_STEPS.length - 1];
+
+export function zoomLevelForDayWidth(width: number): 'day' | 'week' | 'month' | 'quarter' {
+  if (width >= 54) return 'day';
+  if (width >= 28) return 'week';
+  if (width >= 14) return 'month';
+  return 'quarter';
+}
 
 function readWorkspaceView(): WorkspaceView {
   try {
@@ -742,6 +759,19 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     });
   },
 
+  setDayWidth: (width: number) => {
+    const clamped = Math.min(DAY_WIDTH_MAX, Math.max(DAY_WIDTH_MIN, Math.round(width)));
+    set({ dayWidth: clamped, zoomLevel: zoomLevelForDayWidth(clamped) });
+  },
+
+  stepDayWidth: (direction: 1 | -1) => {
+    const current = get().dayWidth;
+    const narrower = DAY_WIDTH_STEPS.filter(w => w < current);
+    const wider = DAY_WIDTH_STEPS.filter(w => w > current);
+    const nextWidth = direction > 0 ? (wider[0] ?? current) : (narrower[narrower.length - 1] ?? current);
+    set({ dayWidth: nextWidth, zoomLevel: zoomLevelForDayWidth(nextWidth) });
+  },
+
   setWorkspaceView: (view: WorkspaceView) => {
     try {
       localStorage.setItem(STORAGE_KEY_WORKSPACE_VIEW, view);
@@ -997,7 +1027,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     });
   },
 
-  commitDrag: (milestoneId: string, deltaDays: number) => {
+  commitDrag: (milestoneId: string, deltaDays: number, before: Milestone[]) => {
     const { milestones, simulationMode, cascadeInfo, undoStack } = get();
     const nowIso = new Date().toISOString();
     const stampedMilestones = milestones.map(m =>
@@ -1020,9 +1050,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         set({ currentProject: updatedCp, projects: updatedPj });
       }
 
+      // `milestones` already holds the drag preview, so the undo entry must be the pre-drag state
       set({
         milestones: stampedMilestones,
-        undoStack: [...undoStack.slice(-20), milestones],
+        undoStack: [...undoStack.slice(-20), before],
         redoStack: []
       });
     }

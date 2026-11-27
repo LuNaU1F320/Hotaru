@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MILESTONE_STAGES, deriveStage } from '../server/horizon-core.mjs';
+import { buildPlanDocLinkFromFile } from './plan-doc.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
 const stageSchema = z.enum(MILESTONE_STAGES);
@@ -18,7 +19,7 @@ function errResult(message) {
 }
 
 /**
- * Registers the 9 Model-Agnostic MCP Tools and 2 MCP Resources on any McpServer instance.
+ * Registers the 10 Model-Agnostic MCP Tools and 2 MCP Resources on any McpServer instance.
  * `backend` abstracts either direct in-process Y.Doc access (Streamable HTTP) or HTTP client calls (Stdio).
  */
 export function registerHorizonMcpTools(server, backend) {
@@ -237,6 +238,64 @@ export function registerHorizonMcpTools(server, backend) {
         );
       } catch (err) {
         return errResult(err.message);
+      }
+    }
+  );
+
+  // 5-1. link_plan_doc
+  server.registerTool(
+    'link_plan_doc',
+    {
+      title: 'Link Plan Document',
+      description: '저장소 안의 마크다운 계획 문서를 마일스톤의 "계획 문서"에 연결(add)하거나 해제(remove)합니다. 파일을 직접 읽어 제목·체크박스 수·해시·수정 시각을 자동 계산하므로 planDocs 필드를 수동으로 만들 필요가 없습니다. 같은 path가 이미 있으면 갱신합니다.',
+      inputSchema: {
+        milestoneId: z.string().describe('대상 마일스톤 ID (예: "M1")'),
+        action: z.enum(['add', 'remove']).optional().default('add'),
+        path: z.string().describe('저장소 기준 상대 경로, 슬래시 사용 (예: "docs/plan.md")'),
+        repoRoot: z.string().optional().describe('저장소 루트 절대 경로. 생략 시 HORIZON_REPO_ROOT 환경변수 사용'),
+        shareBody: z.boolean().optional().default(false).describe('true면 본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷)')
+      }
+    },
+    async ({ milestoneId, action, path: relPath, repoRoot, shareBody }) => {
+      try {
+        const milestones = await backend.listMilestones();
+        const target = milestones.find(m => m.id === milestoneId);
+        if (!target) {
+          return errResult(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 사용 가능한 ID: ${milestones.map(x => x.id).join(', ') || '없음'}`);
+        }
+        // Same precedence as the app's getPlanDocLinks: planDocs wins, legacy planDoc is the fallback.
+        const current = target.planDocs ?? (target.planDoc ? [target.planDoc] : []);
+        const normalizedPath = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+        const others = current.filter(l => l.path !== normalizedPath);
+
+        let next;
+        let label;
+        if (action === 'remove') {
+          if (others.length === current.length) {
+            return errResult(`[${milestoneId}]에 연결되지 않은 문서입니다: ${normalizedPath}`);
+          }
+          next = others;
+          label = '해제';
+        } else {
+          const link = buildPlanDocLinkFromFile({
+            repoRoot: repoRoot || process.env.HORIZON_REPO_ROOT,
+            relativePath: normalizedPath,
+            shareBody
+          });
+          next = [...others, link];
+          label = others.length === current.length ? '연결' : '갱신';
+        }
+
+        const res = await backend.updateMilestone(milestoneId, { planDocs: next });
+        const saved = res.milestone?.planDocs ?? next;
+        const entry = saved.find(l => l.path === normalizedPath);
+        const progress = entry ? `${entry.checkedCount}/${entry.totalCount}` : '-';
+        return okResult(
+          `[${milestoneId}] 계획 문서 ${label}: ${normalizedPath} (체크 ${progress}, 연결 문서 총 ${saved.length}개).`,
+          saved
+        );
+      } catch (err) {
+        return errResult(`계획 문서 연결 실패: ${err.message}`);
       }
     }
   );

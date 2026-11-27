@@ -60,7 +60,8 @@ export const GanttGrid: React.FC = () => {
           style={{ left: `${todayOffset * dayWidth + dayWidth / 2}px` }}
           className="absolute top-0 bottom-0 w-[2px] bg-indigo-500/80 z-10"
         >
-          <span className="absolute top-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold shadow-2xs whitespace-nowrap">
+          {/* Bottom, so it never covers the first row's title (titles sit above bars) */}
+          <span className="absolute bottom-1.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold shadow-2xs whitespace-nowrap">
             오늘 ({today.slice(5)})
           </span>
         </div>

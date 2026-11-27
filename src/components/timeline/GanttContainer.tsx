@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
-import { TimelineHeader } from './TimelineHeader';
+import { TimelineHeader, TimelineDateHeader } from './TimelineHeader';
 import { LeftMilestoneRows } from './LeftMilestoneRows';
 import { GanttGrid, ROW_HEIGHT } from './GanttGrid';
 import { MilestoneBar } from './MilestoneBar';
@@ -48,7 +48,9 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     filterOwner,
     filterFeature,
     filterTask,
-    resetFilters
+    resetFilters,
+    undo,
+    undoStack
   } = useMilestoneStore();
 
   const [tooltip, setTooltip] = useState<{ visible: boolean; x: number; y: number; text: string }>({
@@ -58,6 +60,42 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     text: ''
   });
   const [isPanning, setIsPanning] = useState(false);
+  /** Message for the undo bar shown after a drag is saved. */
+  const [undoNotice, setUndoNotice] = useState<string | null>(null);
+  const undoNoticeTimerRef = useRef<number | null>(null);
+
+  // The bar undoes exactly the drag it describes; any other undo/redo or edit makes it stale.
+  const undoEntryAtNoticeRef = useRef<Milestone[] | undefined>(undefined);
+  const topUndoEntry = undoStack[undoStack.length - 1];
+  useEffect(() => {
+    if (undoNotice && topUndoEntry !== undoEntryAtNoticeRef.current) setUndoNotice(null);
+  }, [topUndoEntry, undoNotice]);
+
+  const showUndoNotice = (text: string) => {
+    const stack = useMilestoneStore.getState().undoStack;
+    undoEntryAtNoticeRef.current = stack[stack.length - 1];
+    if (undoNoticeTimerRef.current) window.clearTimeout(undoNoticeTimerRef.current);
+    setUndoNotice(text);
+    undoNoticeTimerRef.current = window.setTimeout(() => setUndoNotice(null), 6000);
+  };
+
+  const closeUndoNotice = () => {
+    if (undoNoticeTimerRef.current) window.clearTimeout(undoNoticeTimerRef.current);
+    setUndoNotice(null);
+  };
+
+  const undoLastDrag = () => {
+    closeUndoNotice();
+    undo();
+  };
+
+  // A drag ends with a click on the bar it started on; that click must not open the drawer.
+  const suppressClickRef = useRef(false);
+  const handleClickCapture = (e: React.MouseEvent) => {
+    if (!suppressClickRef.current) return;
+    suppressClickRef.current = false;
+    e.stopPropagation();
+  };
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<DragState | null>(null);
@@ -163,8 +201,22 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     window.removeEventListener('touchmove', onDragMove);
     window.removeEventListener('touchend', onDragEnd);
 
+    if (ds.moved) {
+      suppressClickRef.current = true;
+      // If no click follows (released off the bar), don't swallow the next real click.
+      // Touch fires its synthetic click later than mouse, hence the margin.
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 400);
+    }
+
     if (ds.moved && ds.lastDeltaDays !== 0) {
-      commitDrag(ds.id, ds.lastDeltaDays);
+      commitDrag(ds.id, ds.lastDeltaDays, ds.origMilestones);
+      if (!useMilestoneStore.getState().simulationMode) {
+        const title = ds.origMilestones.find(m => m.id === ds.id)?.title || ds.id;
+        const sign = ds.lastDeltaDays > 0 ? `+${ds.lastDeltaDays}` : `${ds.lastDeltaDays}`;
+        showUndoNotice(`${title} ${ds.mode === 'resize' ? '기간' : '일정'} ${sign}일 변경`);
+      }
     }
 
     dragStateRef.current = null;
@@ -242,6 +294,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
 
   useEffect(() => {
     return () => {
+      if (undoNoticeTimerRef.current) window.clearTimeout(undoNoticeTimerRef.current);
       document.body.classList.remove('dragging-active');
       window.removeEventListener('mousemove', onDragMove);
       window.removeEventListener('mouseup', onDragEnd);
@@ -292,11 +345,13 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
   const totalHeight = visibleMilestones.length * ROW_HEIGHT;
 
   return (
-    <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-[540px]">
+    <section className="relative bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-[540px]">
       <TimelineHeader />
 
       <div
         ref={scrollContainerRef}
+        data-gantt-scroll="true"
+        onClickCapture={handleClickCapture}
         onMouseDown={startPan}
         onTouchStart={startPan}
         className={`relative overflow-x-auto flex-1 bg-white select-none ${
@@ -309,6 +364,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
 
           {/* Right Gantt Chart Column */}
           <div className="relative shrink-0 bg-white" style={{ width: `${totalWidth}px` }}>
+            <TimelineDateHeader />
             <div className="relative" style={{ height: `${totalHeight}px` }}>
               <GanttGrid />
               <DependencySvg />
@@ -336,6 +392,27 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
           </div>
         </div>
       </div>
+
+      {/* Undo bar for the drag that was just saved */}
+      {undoNotice && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 pl-3.5 pr-1.5 py-1.5 rounded-xl bg-slate-900/95 text-white text-xs shadow-lg">
+          <span className="max-w-[360px] truncate">{undoNotice}</span>
+          <button
+            type="button"
+            onClick={undoLastDrag}
+            className="px-2.5 py-1 rounded-lg font-semibold bg-white/15 hover:bg-white/25 transition-colors whitespace-nowrap"
+          >
+            되돌리기 <span className="opacity-60 font-normal">Ctrl+Z</span>
+          </button>
+          <button
+            type="button"
+            onClick={closeUndoNotice}
+            className="px-2.5 py-1 rounded-lg font-semibold bg-indigo-500 hover:bg-indigo-400 transition-colors whitespace-nowrap"
+          >
+            확인
+          </button>
+        </div>
+      )}
 
       {/* Floating Drag Tooltip */}
       {tooltip.visible && (

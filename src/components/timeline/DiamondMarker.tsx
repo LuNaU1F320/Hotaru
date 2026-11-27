@@ -2,6 +2,7 @@ import React from 'react';
 import { Milestone } from '../../types/milestone';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { diffDays } from '../../engine/dateUtils';
+import { GanttItemLabel } from './GanttItemLabel';
 
 interface DiamondMarkerProps {
   milestone: Milestone;
@@ -46,36 +47,37 @@ export const DiamondMarker: React.FC<DiamondMarkerProps> = ({ milestone, onStart
       onTouchStart={(e) => onStartDrag(e, 'move')}
       onMouseEnter={() => setHoveredMilestone(milestone.id)}
       onMouseLeave={() => setHoveredMilestone(null)}
-      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 flex items-center cursor-grab active:cursor-grabbing group z-15 select-none"
+      title={`${milestone.id} ${milestone.title}`}
+      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 flex items-center justify-center cursor-grab active:cursor-grabbing group z-15 select-none"
     >
-      {/* Editor presence badge */}
-      {otherEditors.map(editor => (
-        <span
-          key={editor.clientId}
-          className="absolute -top-4 left-0 px-1.5 py-0.5 rounded-full text-[9px] font-bold shadow-2xs bg-indigo-600 text-white animate-bounce whitespace-nowrap z-30"
-        >
-          {editor.user.name} 편집 중
-        </span>
-      ))}
+      {/* Same placement as bars: title above, left-aligned to the marker */}
+      <GanttItemLabel title={milestone.title} />
 
       {/* Diamond Shape */}
       <div
-        className={`w-6 h-6 rotate-45 rounded-[4px] border-2 shadow-md transition-transform group-hover:scale-110 ${diamondColor} ${
+        className={`w-[18px] h-[18px] shrink-0 rotate-45 rounded-[3px] border-2 shadow-md transition-transform group-hover:scale-110 ${diamondColor} ${
           cascade ? 'cascade-highlight' : ''
         } ${isSelected ? 'ring-4 ring-indigo-300' : ''}`}
       />
 
-      {/* Label and Badge */}
-      <div className="ml-3 flex items-center gap-1.5 whitespace-nowrap pointer-events-none">
-        <span className="text-xs font-bold text-slate-800 bg-white/90 px-1.5 py-0.5 rounded-md border border-slate-200/80 shadow-2xs">
-          {milestone.title}
-        </span>
-        {cascade && (
-          <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-300 shadow-2xs">
-            연쇄 영향 (+{cascade.delta}일)
-          </span>
-        )}
-      </div>
+      {/* Status badges to the right, matching bars */}
+      {(cascade || otherEditors.length > 0) && (
+        <div className="absolute left-full ml-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 whitespace-nowrap pointer-events-none z-20">
+          {cascade && (
+            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-rose-600 text-white shadow-2xs">
+              연쇄 영향 (+{cascade.delta}일)
+            </span>
+          )}
+          {otherEditors.map(editor => (
+            <span
+              key={editor.clientId}
+              className="px-1.5 py-0.5 rounded-full text-[9px] font-bold shadow-2xs bg-indigo-600 text-white"
+            >
+              {editor.user.name} 편집 중
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

@@ -3,6 +3,7 @@ import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { useUpdaterStore } from '../../store/useUpdaterStore';
 import { getTodayStr, diffDays } from '../../engine/dateUtils';
 import { NotificationCenter } from './NotificationCenter';
+import { useUndoShortcuts } from './useUndoShortcuts';
 import {
   ArrowLeft,
   Calendar,
@@ -45,6 +46,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
     integrationSettings
   } = useMilestoneStore();
   const { currentVersion, updateInfo, openModal: openUpdateModal } = useUpdaterStore();
+
+  useUndoShortcuts();
 
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [editedTitle, setEditedTitle] = useState(currentProject?.name || '');

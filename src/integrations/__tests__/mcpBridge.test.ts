@@ -63,7 +63,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(9);
+    expect(tools.tools).toHaveLength(10);
 
     await stdioClient.callTool({
       name: 'create_milestone',
@@ -171,7 +171,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(9);
+    expect(httpTools.tools).toHaveLength(10);
 
     const listRes: any = await httpClient.callTool({
       name: 'list_milestones',
