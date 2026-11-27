@@ -46,16 +46,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The Tauri build script requires the bundled Node sidecar, so generate it before cargo test.
+      - name: Generate NSIS assets & bundle Sync/MCP servers
+        run: |
+          npm run nsis:assets
+          npm run bundle:server
+
       - name: Verify TypeScript, Vite build, and tests
         run: |
           npm run build
           npm test
           cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Generate NSIS assets & bundle Sync/MCP servers
-        run: |
-          npm run nsis:assets
-          npm run bundle:server
 
       - name: Build & sign Tauri NSIS installer
         uses: tauri-apps/tauri-action@v0
