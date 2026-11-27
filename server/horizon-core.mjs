@@ -616,6 +616,8 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
     }
     const briefing = extractBriefingFromMarkdown(issue.body);
     const idx = working.findIndex(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
+    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    if (idx === -1 && !meta) continue;
     const isClosed = issue.state === 'closed';
     const labels = (issue.labels || []).map(l => l.name.toLowerCase());
     const status = meta?.status || (isClosed ? 'on_track' : labels.some(n => n.includes('blocker') || n === 'horizon:delayed') ? 'delayed' : labels.some(n => n.includes('risk')) ? 'at_risk' : 'on_track');
@@ -756,6 +758,8 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
     }
     const briefing = extractBriefingFromMarkdown(issue.body);
     const existing = currentMilestones.find(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
+    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    if (!existing && !meta) continue;
     const isClosed = issue.state === 'closed';
     const labels = (issue.labels || []).map(l => l.name.toLowerCase());
     const status = meta?.status || (isClosed ? 'on_track' : labels.some(n => n.includes('blocker') || n === 'horizon:delayed') ? 'delayed' : labels.some(n => n.includes('risk')) ? 'at_risk' : 'on_track');

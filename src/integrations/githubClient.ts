@@ -440,6 +440,8 @@ export async function syncGitHubBidirectional(
         m.githubIssueNumber === issue.number ||
         (meta?.id && m.id === meta.id && !matchedIds.has(m.id))
     );
+    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    if (existingIdx === -1 && !meta) continue;
 
     const isClosed = issue.state === 'closed';
     const hasBlockerLabel = issue.labels.some(
@@ -662,6 +664,8 @@ export async function previewGitHubSync(
         m.githubIssueNumber === issue.number ||
         (meta?.id && m.id === meta.id && !matchedIds.has(m.id))
     );
+    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    if (!existing && !meta) continue;
 
     const isClosed = issue.state === 'closed';
     const hasBlockerLabel = issue.labels.some(

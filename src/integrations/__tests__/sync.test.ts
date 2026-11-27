@@ -459,6 +459,39 @@ describe('githubClient bidirectional sync', () => {
     expect(resolveGitHubAssigneeLogin(baseMilestone({ owner: 'alice' }), ['octocat', 'alice'], 'octocat')).toBe('alice');
   });
 
+  it('skips GitHub issues without horizon-meta unless already linked, but imports meta issues', async () => {
+    const issue = (number: number, body: string) => ({
+      id: 300 + number,
+      number,
+      title: `이슈 ${number}`,
+      state: 'open',
+      html_url: `https://github.com/org/repo/issues/${number}`,
+      body,
+      created_at: '2026-11-20T00:00:00Z',
+      updated_at: '2026-11-20T00:00:00Z',
+      closed_at: null,
+      labels: []
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/issues?')) {
+        return new Response(JSON.stringify([
+          issue(3, '외부에서 생성된 일반 이슈'),
+          issue(4, `연결된 일반 이슈`),
+          issue(7, serializeHorizonMeta(baseMilestone({ id: 'M7', title: '이슈 7' })))
+        ]), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    const linked = baseMilestone({ id: 'M4', title: '이슈 4', githubIssueNumber: 4 });
+    const result = await syncGitHubBidirectional('ghp_test', 'org/repo', [linked], '김철수', 'latest', false);
+    const ids = result.mergedMilestones.map(m => m.id);
+    expect(ids).not.toContain('m-gh-3');
+    expect(ids).toContain('M4');
+    expect(ids).toContain('M7');
+    expect(result.importedCount).toBe(1);
+  });
+
   it('previews GitHub pull and push changes without mutating before selection', async () => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -475,11 +508,25 @@ describe('githubClient bidirectional sync', () => {
             title: '원격 신규 이슈',
             state: 'open',
             html_url: 'https://github.com/org/repo/issues/5',
-            body: '원격에서 생성됨',
+            body: `원격에서 생성됨
+
+${serializeHorizonMeta(baseMilestone({ id: 'M5', title: '원격 신규 이슈' }))}`,
             created_at: '2026-11-26T00:00:00Z',
             updated_at: '2026-11-26T00:00:00Z',
             closed_at: null,
             assignee: { login: 'octocat' },
+            labels: []
+          },
+          {
+            id: 202,
+            number: 6,
+            title: 'gh CLI로 만든 일반 이슈',
+            state: 'open',
+            html_url: 'https://github.com/org/repo/issues/6',
+            body: 'horizon-meta 없음',
+            created_at: '2026-11-26T00:00:00Z',
+            updated_at: '2026-11-26T00:00:00Z',
+            closed_at: null,
             labels: []
           }
         ]), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -491,6 +538,8 @@ describe('githubClient bidirectional sync', () => {
     const preview = await previewGitHubSync('ghp_test', 'org/repo', [localOnly], '김철수', 'latest');
     expect(preview.authenticatedUser?.login).toBe('octocat');
     expect(preview.pullItems).toHaveLength(1);
+    expect(preview.pullItems[0].id).toBe('M5');
+    expect(preview.pullItems.some(item => item.id === 'm-gh-6')).toBe(false);
     expect(preview.pushItems).toHaveLength(1);
     expect(calls.some(c => c.startsWith('POST ') || c.startsWith('PATCH '))).toBe(false);
   });
