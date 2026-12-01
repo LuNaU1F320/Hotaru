@@ -75,7 +75,7 @@
 
 **호스트**
 1. **외부 연동 → Tailscale/MCP** 탭을 엽니다.
-2. **Tailscale/네트워크에 공개**를 체크하고 **내장 서버 시작**을 누릅니다.
+2. **Tailscale/네트워크에 공개**를 체크하고 설정을 저장한 뒤 내장 서버를 중지했다가 다시 시작합니다.
 3. 자동 생성된 **API Token**과 호스트의 Tailscale 주소(`100.x.y.z`)를 팀원에게 공유합니다.
 
 **팀원**
@@ -86,7 +86,7 @@
 
 ## AI 에이전트 연결 (MCP)
 
-1. **외부 연동 → Tailscale/MCP** 탭에서 내장 서버를 시작합니다.
+1. 데스크톱 앱을 시작하면 내장 Sync & MCP 서버가 자동으로 시작됩니다. **외부 연동 → Tailscale/MCP** 탭에서 상태를 확인합니다.
 2. **MCP 설정**의 **복사** 버튼으로 설정 JSON을 복사해, 사용하는 MCP 클라이언트 설정에 붙여넣습니다.
 3. AI 도구에서 다음 기능을 사용할 수 있습니다.
 
@@ -97,7 +97,10 @@
 | `manage_subtasks` / `manage_blockers` | 서브태스크 · 블로커 관리 |
 | `simulate_schedule_shift` | 일정 변경 영향 시뮬레이션 |
 | `get_project_briefing` | 프로젝트 현황 브리핑(Markdown) |
+| `link_plan_doc` | 저장소의 Markdown 문서를 마일스톤에 연결하거나 해제 |
 | `sync_github` / `sync_notion` | GitHub · Notion 동기화 실행 |
+
+`link_plan_doc`에 저장소의 절대 경로 `repoRoot`와 저장소 기준 상대 경로 `path`를 지정합니다. 기본적으로 문서 본문도 읽기 전용으로 공유하며, 로컬 전용 연결은 `shareBody: false`로 지정합니다. 파일은 MCP 서버가 실행되는 PC에서 접근할 수 있어야 합니다.
 
 ## 데이터 위치와 삭제
 

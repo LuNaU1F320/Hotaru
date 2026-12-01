@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MILESTONE_STAGES, deriveStage } from '../server/horizon-core.mjs';
-import { buildPlanDocLinkFromFile } from './plan-doc.mjs';
+import { buildPlanDocLinkFromFile, buildPlanDocSnapshot } from './plan-doc.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
 const stageSchema = z.enum(MILESTONE_STAGES);
@@ -253,7 +253,7 @@ export function registerHorizonMcpTools(server, backend) {
         action: z.enum(['add', 'remove']).optional().default('add'),
         path: z.string().describe('저장소 기준 상대 경로, 슬래시 사용 (예: "docs/plan.md")'),
         repoRoot: z.string().optional().describe('저장소 루트 절대 경로. 생략 시 HORIZON_REPO_ROOT 환경변수 사용'),
-        shareBody: z.boolean().optional().default(false).describe('true면 본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷)')
+        shareBody: z.boolean().optional().default(true).describe('본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷). 기본값 true')
       }
     },
     async ({ milestoneId, action, path: relPath, repoRoot, shareBody }) => {
@@ -265,11 +265,12 @@ export function registerHorizonMcpTools(server, backend) {
         }
         // Same precedence as the app's getPlanDocLinks: planDocs wins, legacy planDoc is the fallback.
         const current = target.planDocs ?? (target.planDoc ? [target.planDoc] : []);
-        const normalizedPath = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+        const normalizedPath = String(relPath).replace(/\\/g, '/');
         const others = current.filter(l => l.path !== normalizedPath);
 
         let next;
         let label;
+        let snapshot = null;
         if (action === 'remove') {
           if (others.length === current.length) {
             return errResult(`[${milestoneId}]에 연결되지 않은 문서입니다: ${normalizedPath}`);
@@ -277,17 +278,20 @@ export function registerHorizonMcpTools(server, backend) {
           next = others;
           label = '해제';
         } else {
+          const root = repoRoot || process.env.HORIZON_REPO_ROOT;
           const link = buildPlanDocLinkFromFile({
-            repoRoot: repoRoot || process.env.HORIZON_REPO_ROOT,
+            repoRoot: root,
             relativePath: normalizedPath,
             shareBody,
             ...(await backend.getCurrentUserName?.().then(n => (n ? { author: n } : {})) ?? {})
           });
+          if (shareBody) snapshot = buildPlanDocSnapshot(link, root);
           next = [...others, link];
           label = others.length === current.length ? '연결' : '갱신';
         }
 
         const res = await backend.updateMilestone(milestoneId, { planDocs: next });
+        await backend.setPlanDocSnapshot(milestoneId, normalizedPath, snapshot);
         const saved = res.milestone?.planDocs ?? next;
         const entry = saved.find(l => l.path === normalizedPath);
         const progress = entry ? `${entry.checkedCount}/${entry.totalCount}` : '-';

@@ -222,6 +222,13 @@ const backend = {
     return loadIntegrationSecrets().currentUserName || '';
   },
 
+  async setPlanDocSnapshot(milestoneId, path, snapshot) {
+    const map = getLiveDoc().getMap('planDocs');
+    const key = `${milestoneId}|${path}`;
+    if (snapshot) map.set(key, snapshot);
+    else map.delete(key);
+  },
+
   async getBriefingMarkdown() {
     const cfg = loadIntegrationSecrets();
     const milestones = getMilestones();
@@ -658,6 +665,16 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/briefing' && req.method === 'GET') {
       const markdown = await backend.getBriefingMarkdown();
       return sendJson(res, 200, { markdown });
+    }
+
+    if (pathname === '/api/plan-doc-snapshot' && req.method === 'POST') {
+      const { milestoneId, path: docPath, snapshot } = await readJsonBody(req);
+      if (typeof milestoneId !== 'string' || typeof docPath !== 'string' ||
+          (snapshot !== null && (!snapshot || snapshot.path !== docPath || typeof snapshot.body !== 'string' || snapshot.body.length > 200000))) {
+        return sendJson(res, 400, { error: '유효하지 않은 계획 문서 스냅샷입니다.' });
+      }
+      await backend.setPlanDocSnapshot(milestoneId, docPath, snapshot);
+      return sendJson(res, 200, { ok: true });
     }
 
     if (pathname === '/api/milestones' && req.method === 'GET') {

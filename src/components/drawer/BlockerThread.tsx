@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { Milestone, BlockerTag } from '../../types/milestone';
-import { AlertTriangle, CheckCircle, Send } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Send, Trash2 } from 'lucide-react';
 
 interface BlockerThreadProps {
   milestone: Milestone;
 }
 
 export const BlockerThread: React.FC<BlockerThreadProps> = ({ milestone }) => {
-  const { activeBlockerTag, setActiveBlockerTag, addBlocker, resolveBlocker, currentProject } = useMilestoneStore();
+  const { activeBlockerTag, setActiveBlockerTag, addBlocker, resolveBlocker, deleteBlocker, currentProject } = useMilestoneStore();
   const members = currentProject?.members || [];
 
   const [category, setCategory] = useState('외부 의존성');
@@ -165,6 +165,16 @@ export const BlockerThread: React.FC<BlockerThreadProps> = ({ milestone }) => {
                     >
                       <CheckCircle className="w-3 h-3" />
                       해결 완료 처리
+                    </button>
+                  )}
+                  {isBlocker && b.resolved && (
+                    <button
+                      type="button"
+                      onClick={() => deleteBlocker(milestone.id, b.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:bg-rose-50 hover:text-rose-600 transition-colors"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      삭제
                     </button>
                   )}
                 </div>

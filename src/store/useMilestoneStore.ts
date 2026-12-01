@@ -174,6 +174,7 @@ interface MilestoneStoreState {
   deleteSubtask: (milestoneId: string, subtaskId: string) => void;
   addBlocker: (milestoneId: string, blocker: Omit<Blocker, 'id' | 'createdAt' | 'resolved'>) => void;
   resolveBlocker: (milestoneId: string, blockerId: string) => void;
+  deleteBlocker: (milestoneId: string, blockerId: string) => void;
   addNotification: (item: Omit<NotificationItem, 'id' | 'time' | 'read'>) => void;
   markNotificationsAsRead: () => void;
 
@@ -1244,6 +1245,15 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       milestoneId,
       title: `블로커 해결 · ${target.title}`,
       body: '보고된 이슈/블로커가 성공적으로 해결 완료 처리되었습니다.'
+    });
+  },
+
+  deleteBlocker: (milestoneId: string, blockerId: string) => {
+    const target = get().milestones.find(m => m.id === milestoneId);
+    if (!target || !target.blockers.some(b => b.id === blockerId && b.resolved)) return;
+
+    get().updateMilestone(milestoneId, {
+      blockers: target.blockers.filter(b => b.id !== blockerId)
     });
   },
 

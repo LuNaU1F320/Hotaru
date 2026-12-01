@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import * as Y from 'yjs';
 
 describe('Sync Server & Dual-Transport MCP E2E', () => {
   let serverProc: ChildProcess | null = null;
@@ -75,6 +76,19 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
         endDate: '2026-11-05'
       }
     });
+    fs.writeFileSync(path.join(tmpDataDir, 'plan.md'), '# 계획\n- [x] 완료\n', 'utf8');
+    const linked: any = await stdioClient.callTool({
+      name: 'link_plan_doc',
+      arguments: { milestoneId: 'M1', repoRoot: tmpDataDir, path: 'plan.md' }
+    });
+    expect(linked.isError, JSON.stringify(linked.content)).toBeFalsy();
+    const linkedMilestones = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(linkedMilestones.milestones.find((m: any) => m.id === 'M1').planDocs[0]).toMatchObject({ path: 'plan.md', shareBody: true });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v2.bin')));
+    expect(doc.getMap<any>('planDocs').get('M1|plan.md')?.body).toBe('# 계획\n- [x] 완료\n');
+    doc.destroy();
     await stdioClient.callTool({
       name: 'create_milestone',
       arguments: {
@@ -178,6 +192,19 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
       arguments: {}
     });
     expect(listRes.content[0].text).toContain('2026-11-13');
+
+    const unlinked: any = await httpClient.callTool({
+      name: 'link_plan_doc',
+      arguments: { milestoneId: 'M1', action: 'remove', path: 'plan.md' }
+    });
+    expect(unlinked.isError).toBeFalsy();
+    const afterUnlink = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(afterUnlink.milestones.find((m: any) => m.id === 'M1').planDocs).toEqual([]);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const afterDoc = new Y.Doc();
+    Y.applyUpdate(afterDoc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v2.bin')));
+    expect(afterDoc.getMap('planDocs').has('M1|plan.md')).toBe(false);
+    afterDoc.destroy();
 
     await httpClient.close();
   }, 20000);

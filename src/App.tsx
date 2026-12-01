@@ -14,6 +14,31 @@ import { AddMilestoneModal } from './components/modal/AddMilestoneModal';
 import { ProjectSettingsModal } from './components/modal/ProjectSettingsModal';
 import { IntegrationsModal } from './components/integrations/IntegrationsModal';
 import { UpdateModal } from './components/updater/UpdateModal';
+import { isTauri } from '@tauri-apps/api/core';
+import { generateSyncApiToken, getSyncServerStatus, isValidSyncApiToken, startBundledSyncServer } from './services/syncServer';
+
+let serverStartup: Promise<void> | undefined;
+
+function startDefaultServer(): Promise<void> {
+  if (!serverStartup) serverStartup = (async () => {
+    if (!isTauri()) return;
+    const status = await getSyncServerStatus();
+    if (!status || status.running || !status.bundledReady) return;
+    const store = useMilestoneStore.getState();
+    const settings = store.integrationSettings.syncNetwork;
+    const url = settings?.serverUrl || store.syncServerUrl;
+    const host = new URL(/^wss?:\/\//i.test(url) ? url : `ws://${url}`).hostname;
+    const localConnection = ['localhost', '127.0.0.1', '[::1]'].includes(host);
+    const configuredToken = localConnection ? settings?.apiToken || '' : localStorage.getItem('hotaru_local_server_token') || '';
+    const token = isValidSyncApiToken(configuredToken) ? configuredToken.trim() : generateSyncApiToken();
+    if (!localConnection) localStorage.setItem('hotaru_local_server_token', token);
+    const started = await startBundledSyncServer(token, settings?.exposeToNetwork ?? false);
+    if (started.managedByApp) {
+      if (localConnection) store.setSyncServerUrl(url, token);
+    }
+  })().catch(err => { console.error('내장 Sync & MCP 서버 자동 시작 실패:', err); });
+  return serverStartup;
+}
 
 export const App: React.FC = () => {
   const { currentView, workspaceView, initApp } = useMilestoneStore();
@@ -44,6 +69,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     initApp();
     initCheck();
+    void startDefaultServer();
   }, [initApp, initCheck]);
 
   useEffect(() => {

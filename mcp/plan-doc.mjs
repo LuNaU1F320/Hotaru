@@ -37,13 +37,15 @@ export function summarizePlanMarkdown(body) {
  * `repoRoot` is an absolute folder; `relativePath` is repo-relative with forward slashes.
  */
 export function buildPlanDocLinkFromFile({ repoRoot, relativePath, shareBody = false, author = 'AI Agent' }) {
-  const normalizedPath = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const normalizedPath = String(relativePath || '').replace(/\\/g, '/');
   if (!normalizedPath) throw new Error('path가 비어 있습니다. 저장소 기준 상대 경로(예: "docs/plan.md")를 지정하세요.');
-  if (!/\.md$/i.test(normalizedPath)) throw new Error(`마크다운 파일(.md)만 연결할 수 있습니다: ${normalizedPath}`);
-  if (normalizedPath.split('/').includes('..')) throw new Error('path에 ".."를 사용할 수 없습니다.');
+  if (!/\.(md|markdown)$/i.test(normalizedPath)) throw new Error(`마크다운 파일만 연결할 수 있습니다: ${normalizedPath}`);
+  if (normalizedPath.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('path에 빈 경로, "." 또는 ".."를 사용할 수 없습니다.');
+  if (path.isAbsolute(normalizedPath) || /^[A-Za-z]:/.test(normalizedPath)) throw new Error('path는 저장소 기준 상대 경로여야 합니다.');
   if (!repoRoot) {
     throw new Error('repoRoot(저장소 절대 경로)가 필요합니다. 인자로 넘기거나 HORIZON_REPO_ROOT 환경변수를 설정하세요.');
   }
+  if (!path.isAbsolute(repoRoot)) throw new Error('repoRoot는 절대 경로여야 합니다.');
 
   const absolute = path.resolve(repoRoot, normalizedPath);
   const rootAbs = path.resolve(repoRoot);
@@ -54,8 +56,16 @@ export function buildPlanDocLinkFromFile({ repoRoot, relativePath, shareBody = f
     throw new Error(`파일을 찾을 수 없습니다: ${absolute}`);
   }
 
-  const content = fs.readFileSync(absolute, 'utf8');
+  const realRoot = fs.realpathSync(rootAbs);
+  const realFile = fs.realpathSync(absolute);
+  const relativeReal = path.relative(realRoot, realFile);
+  if (!relativeReal || relativeReal.startsWith('..' + path.sep) || relativeReal === '..' || path.isAbsolute(relativeReal)) {
+    throw new Error(`경로가 저장소 밖을 가리킵니다: ${normalizedPath}`);
+  }
+
   const stat = fs.statSync(absolute);
+  if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('1MB 이하의 마크다운 파일만 연결할 수 있습니다.');
+  const content = fs.readFileSync(absolute, 'utf8');
   const summary = summarizePlanMarkdown(content);
   const now = new Date().toISOString();
   return {
@@ -69,4 +79,11 @@ export function buildPlanDocLinkFromFile({ repoRoot, relativePath, shareBody = f
     refreshedBy: author,
     refreshedAt: now
   };
+}
+
+export function buildPlanDocSnapshot(link, repoRoot) {
+  const body = fs.readFileSync(path.resolve(repoRoot, link.path), 'utf8');
+  if (body.length > 200_000) throw new Error('공유 본문은 200,000자 이하여야 합니다.');
+  if (summarizePlanMarkdown(body).contentHash !== link.contentHash) throw new Error('문서가 변경되었습니다. 다시 연결하세요.');
+  return { path: link.path, body, contentHash: link.contentHash, sourceModifiedMs: link.sourceModifiedMs, publishedBy: link.refreshedBy, publishedAt: link.refreshedAt };
 }

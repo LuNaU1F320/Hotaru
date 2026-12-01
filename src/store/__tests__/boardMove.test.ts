@@ -83,6 +83,23 @@ describe('moveMilestoneOnBoard', () => {
   });
 });
 
+describe('deleteBlocker', () => {
+  it('removes a resolved blocker from the milestone and Yjs without changing its status', () => {
+    const blocker = { id: 'b1', tag: '블로커 발생' as const, category: '외부', mention: 'PM', author: 'PM', message: '대기', createdAt: '오늘', resolved: true };
+    const active = { ...blocker, id: 'b2', resolved: false };
+    reset([ms('M1', { status: 'at_risk', blockers: [blocker, active] })]);
+
+    useMilestoneStore.getState().deleteBlocker('M1', 'b1');
+
+    expect(useMilestoneStore.getState().milestones[0].blockers).toEqual([active]);
+    expect(useMilestoneStore.getState().milestones[0].status).toBe('at_risk');
+    expect(yMilestonesMap.get('M1')?.blockers).toEqual([active]);
+
+    useMilestoneStore.getState().deleteBlocker('M1', 'b2');
+    expect(useMilestoneStore.getState().milestones[0].blockers).toEqual([active]);
+  });
+});
+
 describe('commitDrag', () => {
   it('records the pre-drag state so undo restores the original dates', () => {
     const before = [ms('M1')];
