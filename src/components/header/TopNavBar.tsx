@@ -17,8 +17,10 @@ import {
   LogOut,
   GitBranch,
   Settings,
-  ArrowUpCircle
+  ArrowUpCircle,
+  FileCode2
 } from 'lucide-react';
+import { getGanttFileDisplayName } from '../../services/ganttFile';
 
 interface TopNavBarProps {
   onOpenAddModal: () => void;
@@ -28,6 +30,9 @@ interface TopNavBarProps {
 export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProjectSettings }) => {
   const {
     currentProject,
+    ganttFilePaths,
+    ganttFileStatus,
+    ganttFileError,
     userProfile,
     milestones,
     simulationMode,
@@ -45,6 +50,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
     openIntegrationsModal,
     integrationSettings
   } = useMilestoneStore();
+  const linkedGanttPath = currentProject ? ganttFilePaths[currentProject.id] : undefined;
   const { currentVersion, updateInfo, openModal: openUpdateModal } = useUpdaterStore();
 
   useUndoShortcuts();
@@ -160,6 +166,35 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
                     </span>
                   )}
                 </span>
+                {linkedGanttPath && (
+                  <button
+                    type="button"
+                    onClick={onOpenProjectSettings}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                      ganttFileStatus === 'error'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                        : ganttFileStatus === 'saving'
+                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70'
+                    }`}
+                    title={
+                      ganttFileError
+                        ? `${linkedGanttPath}\n오류: ${ganttFileError}`
+                        : `${linkedGanttPath} (수정 시 자동 저장)`
+                    }
+                  >
+                    <FileCode2 className="w-3 h-3 shrink-0" />
+                    <span className="max-w-[160px] truncate">{getGanttFileDisplayName(linkedGanttPath)}</span>
+                    <span>
+                      ·{' '}
+                      {ganttFileStatus === 'error'
+                        ? '저장 오류'
+                        : ganttFileStatus === 'saving'
+                        ? '저장 중...'
+                        : '자동 저장'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

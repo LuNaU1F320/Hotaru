@@ -17,18 +17,22 @@ import {
   LogOut,
   Wifi,
   WifiOff,
-  Download
+  Download,
+  FileCode2
 } from 'lucide-react';
 import { diffDays, getTodayStr } from '../../engine/dateUtils';
+import { getGanttFileDisplayName } from '../../services/ganttFile';
 
 export const ProjectHubScreen: React.FC = () => {
   const {
     userProfile,
     projects,
+    ganttFilePaths,
     selectProject,
     deleteProject,
     createProject,
     importProjectFile,
+    openGanttFileFromPath,
     logout,
     isSyncConnected
   } = useMilestoneStore();
@@ -42,15 +46,14 @@ export const ProjectHubScreen: React.FC = () => {
   const handleNativeOpenFile = async () => {
     try {
       const { open } = await import('@tauri-apps/plugin-dialog');
-      const { readTextFile } = await import('@tauri-apps/plugin-fs');
       const selected = await open({
         multiple: false,
         filters: [{ name: 'Hotaru Gantt Project', extensions: ['gantt', 'json'] }]
       });
       if (typeof selected === 'string' && selected) {
-        const text = await readTextFile(selected);
-        if (!importProjectFile(text)) {
-          alert('올바른 .gantt 또는 .json 프로젝트 파일이 아닙니다.');
+        const res = await openGanttFileFromPath(selected);
+        if (!res.success) {
+          alert(res.message);
         }
       }
     } catch (err) {
@@ -323,6 +326,16 @@ export const ProjectHubScreen: React.FC = () => {
                           </span>
                         )}
                       </div>
+
+                      {ganttFilePaths[proj.id] && (
+                        <div
+                          className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-slate-600"
+                          title={ganttFilePaths[proj.id]}
+                        >
+                          <FileCode2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span className="truncate">{getGanttFileDisplayName(ganttFilePaths[proj.id])}</span>
+                        </div>
+                      )}
 
                       {/* Progress Bar */}
                       <div className="space-y-1.5 pt-1">

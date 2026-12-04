@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { getTodayStr, addDays } from '../../engine/dateUtils';
-import { X, FolderPlus } from 'lucide-react';
+import { X, FolderPlus, FileCode2 } from 'lucide-react';
 
 interface CreateProjectModalProps {
   isOpen: boolean;
@@ -16,14 +17,38 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({ isOpen, 
   const [description, setDescription] = useState('');
   const [targetDate, setTargetDate] = useState(addDays(today, 30));
   const [template, setTemplate] = useState<'software' | 'marketing' | 'blank'>('software');
+  const [ganttFilePath, setGanttFilePath] = useState('');
 
   if (!isOpen) return null;
+
+  const handlePickGanttPath = async () => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const baseName = (name.trim() || 'project').replace(/\s+/g, '_');
+      const selected = await save({
+        defaultPath: ganttFilePath || `${baseName}.gantt`,
+        filters: [{ name: 'Hotaru Gantt Project', extensions: ['gantt', 'json'] }]
+      });
+      if (typeof selected === 'string' && selected) {
+        setGanttFilePath(selected);
+      }
+    } catch (err) {
+      console.error('Failed to select gantt file path:', err);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
 
-    createProject(name.trim(), targetDate, description.trim(), template);
+    createProject(
+      name.trim(),
+      targetDate,
+      description.trim(),
+      template,
+      ganttFilePath.trim() || undefined
+    );
+    setGanttFilePath('');
     onClose();
   };
 
@@ -146,6 +171,42 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({ isOpen, 
               </label>
             </div>
           </div>
+
+          {isTauri() && (
+            <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <FileCode2 className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>간트 파일 저장 위치 (.gantt · Git/VCS 자동 저장, 선택)</span>
+                </label>
+                {ganttFilePath && (
+                  <button
+                    type="button"
+                    onClick={() => setGanttFilePath('')}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-rose-600"
+                  >
+                    지우기
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={ganttFilePath}
+                  placeholder="지정하지 않으면 앱 내부에만 자동 저장됩니다"
+                  className="flex-1 min-w-0 px-3 py-1.5 text-[11px] bg-white border border-slate-200 rounded-xl text-slate-600 truncate"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handlePickGanttPath()}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 shrink-0"
+                >
+                  위치 지정
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
             <button

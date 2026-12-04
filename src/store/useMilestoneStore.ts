@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { isTauri } from '@tauri-apps/api/core';
 import {
   Milestone,
   ActiveEditor,
@@ -17,6 +18,18 @@ import {
   PlanDocLink,
   MilestoneStage
 } from '../types/milestone';
+import {
+  findProjectIdByGanttPath,
+  getAllProjectGanttPaths,
+  getProjectGanttPath,
+  getStartupGanttPath,
+  normalizeGanttPathKey,
+  parseGanttFileContent,
+  readGanttFile,
+  serializeProjectForGanttFile,
+  setProjectGanttPath,
+  writeGanttFile
+} from '../services/ganttFile';
 import { planBoardMove } from '../utils/milestoneStage';
 import { pushMilestoneToGitHub, closeGitHubIssue } from '../integrations/githubClient';
 import { syncFromNotion, pushMilestoneToNotion } from '../integrations/notionClient';
@@ -80,6 +93,9 @@ interface MilestoneStoreState {
   // Project Hub State
   projects: ProjectData[];
   currentProject: ProjectData | null;
+  ganttFilePaths: Record<string, string>;
+  ganttFileStatus: 'idle' | 'saving' | 'saved' | 'error';
+  ganttFileError: string | null;
 
   // Timeline & Milestones State
   milestones: Milestone[];
@@ -115,13 +131,28 @@ interface MilestoneStoreState {
   logout: () => void;
 
   // Actions: Project Hub
-  createProject: (name: string, targetDate: string, description: string, templateType: 'software' | 'marketing' | 'blank') => void;
+  createProject: (
+    name: string,
+    targetDate: string,
+    description: string,
+    templateType: 'software' | 'marketing' | 'blank',
+    ganttFilePath?: string
+  ) => void;
   selectProject: (projectId: string) => void;
   deleteProject: (projectId: string) => void;
   updateProjectMeta: (partial: Partial<ProjectData>) => void;
   returnToHub: () => void;
   exportProjectFile: () => void;
   importProjectFile: (jsonText: string) => boolean;
+  openGanttFileFromPath: (filePath: string) => Promise<{ success: boolean; message: string }>;
+  linkProjectGanttFile: (
+    filePath: string,
+    mode: 'save_current' | 'load_from_file'
+  ) => Promise<{ success: boolean; message: string }>;
+  unlinkProjectGanttFile: () => void;
+  reloadLinkedGanttFile: (projectId?: string) => Promise<{ success: boolean; message?: string }>;
+  refreshLinkedGanttIfChanged: () => Promise<void>;
+  saveLinkedGanttFileNow: () => Promise<{ success: boolean; message?: string }>;
 
   // Team Member Management
   addTeamMember: (member: TeamMember) => void;
@@ -249,6 +280,155 @@ function readWorkspaceView(): WorkspaceView {
 type StoreGet = () => MilestoneStoreState;
 type StoreSet = (partial: Partial<MilestoneStoreState>) => void;
 
+const GANTT_AUTOSAVE_DELAY_MS = 250;
+
+let localYjsDepth = 0;
+let isApplyingGanttFile = false;
+let windowListenersBound = false;
+let pendingStartupGanttPath: string | null = null;
+let ganttSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingGanttSave: { projectId: string; filePath: string; content: string } | null = null;
+const lastKnownGanttState = new Map<string, { content: string; modifiedMs: number }>();
+
+function runLocalYjsTransaction(fn: () => void): void {
+  localYjsDepth += 1;
+  try {
+    ydoc.transact(fn);
+  } finally {
+    localYjsDepth -= 1;
+  }
+}
+
+function clearPendingGanttSave(projectId?: string): void {
+  if (projectId && pendingGanttSave && pendingGanttSave.projectId !== projectId) return;
+  if (ganttSaveTimer !== null) {
+    clearTimeout(ganttSaveTimer);
+    ganttSaveTimer = null;
+  }
+  pendingGanttSave = null;
+}
+
+async function flushPendingGanttSave(set: StoreSet): Promise<{ success: boolean; message?: string }> {
+  if (ganttSaveTimer !== null) {
+    clearTimeout(ganttSaveTimer);
+    ganttSaveTimer = null;
+  }
+  const job = pendingGanttSave;
+  if (!job) return { success: true };
+  pendingGanttSave = null;
+
+  const key = normalizeGanttPathKey(job.filePath);
+  if (lastKnownGanttState.get(key)?.content === job.content) {
+    set({ ganttFileStatus: 'saved', ganttFileError: null });
+    return { success: true };
+  }
+
+  try {
+    const modifiedMs = await writeGanttFile(job.filePath, job.content);
+    lastKnownGanttState.set(key, { content: job.content, modifiedMs });
+    set({ ganttFileStatus: 'saved', ganttFileError: null });
+    return { success: true };
+  } catch (err: any) {
+    const message = err?.message || String(err) || '간트 파일 자동 저장에 실패했습니다.';
+    set({ ganttFileStatus: 'error', ganttFileError: message });
+    return { success: false, message };
+  }
+}
+
+function scheduleProjectGanttSave(project: ProjectData, set: StoreSet): void {
+  if (!isTauri() || isApplyingGanttFile) return;
+  const filePath = getProjectGanttPath(project.id);
+  if (!filePath) return;
+
+  const content = serializeProjectForGanttFile(project);
+  const key = normalizeGanttPathKey(filePath);
+  if (
+    lastKnownGanttState.get(key)?.content === content &&
+    (!pendingGanttSave || pendingGanttSave.projectId !== project.id)
+  ) {
+    return;
+  }
+
+  pendingGanttSave = { projectId: project.id, filePath, content };
+  set({ ganttFileStatus: 'saving', ganttFileError: null });
+
+  if (ganttSaveTimer !== null) {
+    clearTimeout(ganttSaveTimer);
+  }
+  ganttSaveTimer = setTimeout(() => {
+    void flushPendingGanttSave(set);
+  }, GANTT_AUTOSAVE_DELAY_MS);
+}
+
+function persistProjectState(
+  get: StoreGet,
+  set: StoreSet,
+  updatedProject: ProjectData,
+  extra: Partial<MilestoneStoreState> = {},
+  options: { saveGantt?: boolean; updateCurrentProject?: boolean } = {}
+): void {
+  const { projects } = get();
+  const exists = projects.some(p => p.id === updatedProject.id);
+  const updatedProjects = exists
+    ? projects.map(p => (p.id === updatedProject.id ? updatedProject : p))
+    : [updatedProject, ...projects];
+  try {
+    localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+  } catch {}
+
+  const shouldUpdateCurrent = options.updateCurrentProject ?? true;
+  set({
+    ...extra,
+    ...(shouldUpdateCurrent ? { currentProject: updatedProject } : {}),
+    projects: updatedProjects
+  });
+
+  if (options.saveGantt !== false) {
+    scheduleProjectGanttSave(updatedProject, set);
+  }
+}
+
+function applyProjectToWorkspace(
+  get: StoreGet,
+  set: StoreSet,
+  project: ProjectData,
+  extra: Partial<MilestoneStoreState> = {}
+): void {
+  isApplyingGanttFile = true;
+  try {
+    runLocalYjsTransaction(() => {
+      yMilestonesMap.clear();
+      project.milestones.forEach(m => {
+        yMilestonesMap.set(m.id, m);
+      });
+    });
+  } finally {
+    isApplyingGanttFile = false;
+  }
+
+  const bounds = calculateTimelineRange(project.milestones, project.targetLaunchDate);
+  const hasLinkedFile = Boolean(getProjectGanttPath(project.id));
+
+  set({
+    currentProject: project,
+    milestones: project.milestones,
+    timelineStartStr: bounds.startDate,
+    totalDays: bounds.totalDays,
+    currentView: 'workspace',
+    simulationMode: false,
+    baselineMilestones: null,
+    selectedId: null,
+    cascadeInfo: {},
+    undoStack: [],
+    redoStack: [],
+    ganttFileStatus: hasLinkedFile ? 'saved' : 'idle',
+    ganttFileError: null,
+    ...extra
+  });
+
+  void get().refreshPlanDocs();
+}
+
 /**
  * Writes a new milestone list the same way every mutation does: in simulation mode only the
  * local state changes; otherwise Yjs, the saved project list and the undo stack are updated too.
@@ -272,21 +452,23 @@ function commitMilestones(
     return;
   }
 
-  ydoc.transact(() => {
+  runLocalYjsTransaction(() => {
     newMilestones.forEach(m => {
       yMilestonesMap.set(m.id, m);
     });
   });
 
-  // Auto-save immediately to localStorage projects list
-  const { projects } = get();
   if (currentProject) {
     const updatedCp = { ...currentProject, milestones: newMilestones, updatedAt: getTodayStr() };
-    const updatedPj = projects.map(p => (p.id === currentProject.id ? updatedCp : p));
-    try {
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
-    } catch {}
-    set({ currentProject: updatedCp, projects: updatedPj });
+    persistProjectState(get, set, updatedCp, {
+      ...extra,
+      milestones: newMilestones,
+      timelineStartStr: bounds.startDate,
+      totalDays: bounds.totalDays,
+      undoStack: [...undoStack.slice(-20), milestones],
+      redoStack: []
+    });
+    return;
   }
 
   set({
@@ -297,6 +479,44 @@ function commitMilestones(
     undoStack: [...undoStack.slice(-20), milestones],
     redoStack: []
   });
+}
+
+function syncMilestonesFromIntegration(
+  get: StoreGet,
+  set: StoreSet,
+  nextMilestones: Milestone[],
+  updatedSettings: IntegrationSettings,
+  extra: Partial<MilestoneStoreState> = {},
+  updateBounds = false
+): void {
+  runLocalYjsTransaction(() => {
+    yMilestonesMap.clear();
+    nextMilestones.forEach(m => yMilestonesMap.set(m.id, m));
+  });
+  localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
+
+  const { currentProject } = get();
+  if (currentProject) {
+    const updatedProj = { ...currentProject, milestones: nextMilestones, updatedAt: getTodayStr() };
+    const boundsExtra = updateBounds
+      ? (() => {
+          const bounds = calculateTimelineRange(nextMilestones, currentProject.targetLaunchDate);
+          return { timelineStartStr: bounds.startDate, totalDays: bounds.totalDays };
+        })()
+      : {};
+    persistProjectState(get, set, updatedProj, {
+      milestones: nextMilestones,
+      integrationSettings: updatedSettings,
+      ...boundsExtra,
+      ...extra
+    });
+  } else {
+    set({
+      milestones: nextMilestones,
+      integrationSettings: updatedSettings,
+      ...extra
+    });
+  }
 }
 
 async function pushConfigToSyncBridge(
@@ -365,6 +585,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   userProfile: null,
   projects: [],
   currentProject: null,
+  ganttFilePaths: getAllProjectGanttPaths(),
+  ganttFileStatus: 'idle',
+  ganttFileError: null,
   milestones: [],
   activeEditors: [],
   simulationMode: false,
@@ -416,6 +639,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       if (rawI) savedIntegrations = { ...defaultIntegrationSettings, ...JSON.parse(rawI) };
     } catch {}
 
+    const linkedGanttPaths = getAllProjectGanttPaths();
+
     if (savedProfile) {
       setCurrentUserProfile(savedProfile);
       initAwareness();
@@ -423,6 +648,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       set({
         userProfile: savedProfile,
         projects: savedProjects,
+        ganttFilePaths: linkedGanttPaths,
         integrationSettings: savedIntegrations,
         currentView: 'project_hub'
       });
@@ -430,57 +656,87 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       set({
         currentView: 'profile_setup',
         projects: savedProjects,
+        ganttFilePaths: linkedGanttPaths,
         integrationSettings: savedIntegrations
       });
     }
 
-    // Subscribe to Yjs changes
-    yMilestonesMap.observe(() => {
-      const { currentProject } = get();
-      if (!currentProject) return;
+    if (!windowListenersBound) {
+      windowListenersBound = true;
 
-      const arr = Array.from(yMilestonesMap.values());
-      if (arr.length > 0) {
-        arr.sort((a, b) => {
-          const numA = parseInt(a.id.replace(/\D/g, ''), 10) || 0;
-          const numB = parseInt(b.id.replace(/\D/g, ''), 10) || 0;
-          return numA - numB;
-        });
+      // Subscribe to Yjs changes
+      yMilestonesMap.observe(() => {
+        const { currentProject, simulationMode } = get();
+        if (!currentProject) return;
 
-        const bounds = calculateTimelineRange(arr, currentProject.targetLaunchDate);
-        set({
-          milestones: arr,
-          timelineStartStr: bounds.startDate,
-          totalDays: bounds.totalDays
-        });
-      }
-    });
+        const arr = Array.from(yMilestonesMap.values());
+        if (arr.length > 0) {
+          arr.sort((a, b) => {
+            const numA = parseInt(a.id.replace(/\D/g, ''), 10) || 0;
+            const numB = parseInt(b.id.replace(/\D/g, ''), 10) || 0;
+            return numA - numB;
+          });
 
-    // Subscribe to Awareness presence
-    onAwarenessChange(() => {
-      set({ activeEditors: getActiveEditors() });
-    });
-
-    // Members holding plan files publish changes when they come back to the app
-    window.addEventListener('focus', () => {
-      void get().refreshPlanDocs();
-    });
-
-    // Subscribe to Sync connection status
-    onSyncStatusChange((status) => {
-      set({ isSyncConnected: status === 'connected' });
-      if (status === 'connected') {
-        const { integrationSettings, currentProject } = get();
-        if (
-          integrationSettings.github.token ||
-          integrationSettings.github.repo ||
-          integrationSettings.notion.token ||
-          integrationSettings.notion.databaseId
-        ) {
-          void pushConfigToSyncBridge(integrationSettings, currentProject);
+          const bounds = calculateTimelineRange(arr, currentProject.targetLaunchDate);
+          if (localYjsDepth === 0 && !isApplyingGanttFile && !simulationMode) {
+            const updatedCp = { ...currentProject, milestones: arr, updatedAt: getTodayStr() };
+            persistProjectState(get, set, updatedCp, {
+              milestones: arr,
+              timelineStartStr: bounds.startDate,
+              totalDays: bounds.totalDays
+            });
+          } else {
+            set({
+              milestones: arr,
+              timelineStartStr: bounds.startDate,
+              totalDays: bounds.totalDays
+            });
+          }
         }
-      }
-    });
+      });
+
+      // Subscribe to Awareness presence
+      onAwarenessChange(() => {
+        set({ activeEditors: getActiveEditors() });
+      });
+
+      // Reload linked .gantt / plan files if changed externally (e.g. git pull / branch switch)
+      window.addEventListener('focus', () => {
+        void get().refreshPlanDocs();
+        void get().refreshLinkedGanttIfChanged();
+      });
+
+      window.addEventListener('beforeunload', () => {
+        void flushPendingGanttSave(set);
+      });
+
+      // Subscribe to Sync connection status
+      onSyncStatusChange((status) => {
+        set({ isSyncConnected: status === 'connected' });
+        if (status === 'connected') {
+          const { integrationSettings, currentProject } = get();
+          if (
+            integrationSettings.github.token ||
+            integrationSettings.github.repo ||
+            integrationSettings.notion.token ||
+            integrationSettings.notion.databaseId
+          ) {
+            void pushConfigToSyncBridge(integrationSettings, currentProject);
+          }
+        }
+      });
+    }
+
+    if (isTauri()) {
+      void getStartupGanttPath().then((startupPath) => {
+        if (!startupPath) return;
+        if (get().userProfile) {
+          void get().openGanttFileFromPath(startupPath);
+        } else {
+          pendingStartupGanttPath = startupPath;
+        }
+      });
+    }
   },
 
   saveProfile: (nickname: string, role: string, color: string) => {
@@ -504,6 +760,12 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       currentView: 'project_hub'
     });
     void pushConfigToSyncBridge(get().integrationSettings, get().currentProject);
+
+    if (pendingStartupGanttPath) {
+      const targetPath = pendingStartupGanttPath;
+      pendingStartupGanttPath = null;
+      void get().openGanttFileFromPath(targetPath);
+    }
   },
 
   updateProfile: (partial: Partial<UserProfile>) => {
@@ -528,7 +790,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     });
   },
 
-  createProject: (name, targetDate, description, templateType) => {
+  createProject: (name, targetDate, description, templateType, ganttFilePath) => {
     const { userProfile, projects } = get();
     const userName = userProfile?.nickname || '나';
 
@@ -549,10 +811,21 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
 
     const updatedProjects = [newProj, ...projects];
-    localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+    try {
+      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+    } catch {}
 
-    set({ projects: updatedProjects });
-    get().selectProject(newProj.id);
+    let updatedPaths = get().ganttFilePaths;
+    if (ganttFilePath && ganttFilePath.trim()) {
+      updatedPaths = setProjectGanttPath(newProj.id, ganttFilePath.trim());
+    }
+
+    set({ projects: updatedProjects, ganttFilePaths: updatedPaths });
+    applyProjectToWorkspace(get, set, newProj);
+
+    if (ganttFilePath && ganttFilePath.trim()) {
+      void get().saveLinkedGanttFileNow();
+    }
   },
 
   selectProject: (projectId: string) => {
@@ -560,68 +833,59 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const target = projects.find(p => p.id === projectId);
     if (!target) return;
 
-    // Load project milestones into Yjs CRDT
-    ydoc.transact(() => {
-      yMilestonesMap.clear();
-      target.milestones.forEach(m => {
-        yMilestonesMap.set(m.id, m);
-      });
-    });
+    applyProjectToWorkspace(get, set, target);
 
-    const bounds = calculateTimelineRange(target.milestones, target.targetLaunchDate);
-
-    set({
-      currentProject: target,
-      milestones: target.milestones,
-      timelineStartStr: bounds.startDate,
-      totalDays: bounds.totalDays,
-      currentView: 'workspace',
-      simulationMode: false,
-      baselineMilestones: null,
-      selectedId: null,
-      cascadeInfo: {},
-      undoStack: [],
-      redoStack: []
-    });
-
-    void get().refreshPlanDocs();
+    if (isTauri() && getProjectGanttPath(projectId)) {
+      void get().reloadLinkedGanttFile(projectId);
+    }
   },
 
   deleteProject: (projectId: string) => {
     const { projects, currentProject } = get();
+    clearPendingGanttSave(projectId);
+    const updatedPaths = setProjectGanttPath(projectId, null);
     const filtered = projects.filter(p => p.id !== projectId);
-    localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(filtered));
+    try {
+      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(filtered));
+    } catch {}
 
     if (currentProject?.id === projectId) {
       set({
         projects: filtered,
+        ganttFilePaths: updatedPaths,
         currentProject: null,
-        currentView: 'project_hub'
+        currentView: 'project_hub',
+        ganttFileStatus: 'idle',
+        ganttFileError: null
       });
     } else {
-      set({ projects: filtered });
+      set({ projects: filtered, ganttFilePaths: updatedPaths });
     }
   },
 
   updateProjectMeta: (partial: Partial<ProjectData>) => {
-    const { currentProject, projects, milestones } = get();
+    const { currentProject, milestones } = get();
     if (!currentProject) return;
 
+    const nextMilestones = partial.milestones ?? milestones;
     const updated = {
       ...currentProject,
       ...partial,
-      milestones,
+      milestones: nextMilestones,
       updatedAt: getTodayStr()
     };
 
-    const updatedProjects = projects.map(p => (p.id === currentProject.id ? updated : p));
-    localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+    if (partial.milestones) {
+      runLocalYjsTransaction(() => {
+        yMilestonesMap.clear();
+        nextMilestones.forEach(m => yMilestonesMap.set(m.id, m));
+      });
+    }
 
-    const bounds = calculateTimelineRange(milestones, updated.targetLaunchDate);
+    const bounds = calculateTimelineRange(nextMilestones, updated.targetLaunchDate);
 
-    set({
-      currentProject: updated,
-      projects: updatedProjects,
+    persistProjectState(get, set, updated, {
+      milestones: nextMilestones,
       timelineStartStr: bounds.startDate,
       totalDays: bounds.totalDays
     });
@@ -629,16 +893,15 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
   returnToHub: () => {
     // Save current workspace state into projects list before returning
-    const { currentProject, milestones, projects } = get();
+    const { currentProject, milestones } = get();
     if (currentProject) {
       const updated = {
         ...currentProject,
         milestones,
         updatedAt: getTodayStr()
       };
-      const updatedProjects = projects.map(p => (p.id === currentProject.id ? updated : p));
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-      set({ projects: updatedProjects });
+      persistProjectState(get, set, updated, {}, { updateCurrentProject: false });
+      void flushPendingGanttSave(set);
     }
 
     setActiveEditingMilestone(null);
@@ -647,7 +910,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       currentProject: null,
       selectedId: null,
       simulationMode: false,
-      cascadeInfo: {}
+      cascadeInfo: {},
+      ganttFileStatus: 'idle',
+      ganttFileError: null
     });
   },
 
@@ -661,21 +926,25 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       updatedAt: getTodayStr()
     };
 
-    const jsonStr = JSON.stringify(dataToExport, null, 2);
+    const jsonStr = serializeProjectForGanttFile(dataToExport);
+    const linkedPath = getProjectGanttPath(currentProject.id);
     const defaultFilename = `${currentProject.name.replace(/\s+/g, '_')}_${getTodayStr()}.gantt`;
 
     if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
       try {
         const { save } = await import('@tauri-apps/plugin-dialog');
-        const { writeTextFile } = await import('@tauri-apps/plugin-fs');
         const filePath = await save({
-          defaultPath: defaultFilename,
+          defaultPath: linkedPath || defaultFilename,
           filters: [
             { name: 'Hotaru Gantt Project', extensions: ['gantt', 'json'] }
           ]
         });
         if (filePath) {
-          await writeTextFile(filePath, jsonStr);
+          const modifiedMs = await writeGanttFile(filePath, jsonStr);
+          lastKnownGanttState.set(normalizeGanttPathKey(filePath), {
+            content: jsonStr,
+            modifiedMs
+          });
         }
         return;
       } catch (err) {
@@ -695,24 +964,244 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   importProjectFile: (jsonText: string) => {
+    const parsed = parseGanttFileContent(jsonText);
+    if (!parsed) return false;
+
+    const { projects } = get();
+    const existingById = projects.find(p => p.id === parsed.id);
+    const projectToOpen: ProjectData = existingById
+      ? { ...parsed, id: `proj-${Date.now()}` }
+      : parsed;
+
+    const updatedProjects = [projectToOpen, ...projects];
     try {
-      const parsed = JSON.parse(jsonText) as ProjectData;
-      if (!parsed.name || !Array.isArray(parsed.milestones)) {
-        return false;
+      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+    } catch {}
+
+    set({ projects: updatedProjects });
+    get().selectProject(projectToOpen.id);
+    return true;
+  },
+
+  openGanttFileFromPath: async (filePath: string) => {
+    try {
+      const file = await readGanttFile(filePath);
+      const parsed = parseGanttFileContent(file.content);
+      if (!parsed) {
+        return { success: false, message: '올바른 .gantt 또는 .json 프로젝트 파일이 아닙니다.' };
       }
-      parsed.id = 'proj-' + Date.now();
-      parsed.updatedAt = getTodayStr();
 
       const { projects } = get();
-      const updatedProjects = [parsed, ...projects];
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+      const validIds = new Set(projects.map(p => p.id));
+      const linkedExistingId = findProjectIdByGanttPath(file.path, validIds);
 
-      set({ projects: updatedProjects });
-      get().selectProject(parsed.id);
-      return true;
-    } catch {
-      return false;
+      let targetId = linkedExistingId || parsed.id;
+      if (!linkedExistingId) {
+        const colliding = projects.find(p => p.id === targetId);
+        if (colliding) {
+          const collidingPath = getProjectGanttPath(colliding.id);
+          if (collidingPath && normalizeGanttPathKey(collidingPath) !== normalizeGanttPathKey(file.path)) {
+            targetId = `proj-${Date.now()}`;
+          }
+        }
+      }
+
+      const projectData: ProjectData = {
+        ...parsed,
+        id: targetId
+      };
+
+      const updatedPaths = setProjectGanttPath(projectData.id, file.path);
+      lastKnownGanttState.set(normalizeGanttPathKey(file.path), {
+        content: file.content,
+        modifiedMs: file.modifiedMs
+      });
+
+      const exists = projects.some(p => p.id === projectData.id);
+      const updatedProjects = exists
+        ? projects.map(p => (p.id === projectData.id ? projectData : p))
+        : [projectData, ...projects];
+      try {
+        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
+      } catch {}
+
+      set({ projects: updatedProjects, ganttFilePaths: updatedPaths });
+      applyProjectToWorkspace(get, set, projectData);
+      return { success: true, message: '프로젝트 간트 파일을 열었습니다.' };
+    } catch (err: any) {
+      return { success: false, message: err?.message || '간트 파일을 여는 중 오류가 발생했습니다.' };
     }
+  },
+
+  linkProjectGanttFile: async (filePath: string, mode: 'save_current' | 'load_from_file') => {
+    const { currentProject, milestones } = get();
+    if (!currentProject) {
+      return { success: false, message: '열려 있는 프로젝트가 없습니다.' };
+    }
+
+    clearPendingGanttSave(currentProject.id);
+
+    if (mode === 'load_from_file') {
+      try {
+        const file = await readGanttFile(filePath);
+        const parsed = parseGanttFileContent(file.content);
+        if (!parsed) {
+          return { success: false, message: '올바른 .gantt 또는 .json 프로젝트 파일이 아닙니다.' };
+        }
+        const updatedPaths = setProjectGanttPath(currentProject.id, file.path);
+        const updatedProject: ProjectData = {
+          ...parsed,
+          id: currentProject.id
+        };
+        lastKnownGanttState.set(normalizeGanttPathKey(file.path), {
+          content: file.content,
+          modifiedMs: file.modifiedMs
+        });
+        persistProjectState(get, set, updatedProject, { ganttFilePaths: updatedPaths }, { saveGantt: false });
+        applyProjectToWorkspace(get, set, updatedProject);
+        return { success: true, message: '연결된 간트 파일에서 프로젝트를 불러왔습니다.' };
+      } catch (err: any) {
+        const message = err?.message || '간트 파일을 불러오지 못했습니다.';
+        set({ ganttFileStatus: 'error', ganttFileError: message });
+        return { success: false, message };
+      }
+    }
+
+    const updatedPaths = setProjectGanttPath(currentProject.id, filePath);
+    const snapshot: ProjectData = {
+      ...currentProject,
+      milestones,
+      updatedAt: getTodayStr()
+    };
+    const content = serializeProjectForGanttFile(snapshot);
+    set({ ganttFilePaths: updatedPaths, ganttFileStatus: 'saving', ganttFileError: null });
+    try {
+      const modifiedMs = await writeGanttFile(filePath, content);
+      lastKnownGanttState.set(normalizeGanttPathKey(filePath), { content, modifiedMs });
+      persistProjectState(
+        get,
+        set,
+        snapshot,
+        { ganttFilePaths: updatedPaths, ganttFileStatus: 'saved', ganttFileError: null },
+        { saveGantt: false }
+      );
+      return { success: true, message: '간트 파일을 연결하고 현재 일정을 저장했습니다.' };
+    } catch (err: any) {
+      const message = err?.message || '간트 파일 저장에 실패했습니다.';
+      set({ ganttFileStatus: 'error', ganttFileError: message });
+      return { success: false, message };
+    }
+  },
+
+  unlinkProjectGanttFile: () => {
+    const { currentProject } = get();
+    if (!currentProject) return;
+    clearPendingGanttSave(currentProject.id);
+    const updatedPaths = setProjectGanttPath(currentProject.id, null);
+    set({
+      ganttFilePaths: updatedPaths,
+      ganttFileStatus: 'idle',
+      ganttFileError: null
+    });
+  },
+
+  reloadLinkedGanttFile: async (projectId?: string) => {
+    const targetId = projectId || get().currentProject?.id;
+    if (!targetId || !isTauri()) return { success: false, message: '연결된 프로젝트가 없습니다.' };
+    const filePath = getProjectGanttPath(targetId);
+    if (!filePath) return { success: false, message: '연결된 간트 파일이 없습니다.' };
+
+    try {
+      const file = await readGanttFile(filePath);
+      const parsed = parseGanttFileContent(file.content);
+      if (!parsed) {
+        const message = '연결된 간트 파일 형식이 올바르지 않습니다.';
+        set({ ganttFileStatus: 'error', ganttFileError: message });
+        return { success: false, message };
+      }
+
+      const key = normalizeGanttPathKey(file.path);
+      lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
+
+      const updatedProject: ProjectData = {
+        ...parsed,
+        id: targetId
+      };
+
+      const isActiveProject = get().currentProject?.id === targetId;
+      persistProjectState(
+        get,
+        set,
+        updatedProject,
+        {},
+        { saveGantt: false, updateCurrentProject: isActiveProject }
+      );
+
+      if (isActiveProject) {
+        applyProjectToWorkspace(get, set, updatedProject);
+      }
+      return { success: true };
+    } catch (err: any) {
+      const message = err?.message || '연결된 간트 파일을 읽을 수 없습니다.';
+      if (get().currentProject?.id === targetId) {
+        set({ ganttFileStatus: 'error', ganttFileError: message });
+      }
+      return { success: false, message };
+    }
+  },
+
+  refreshLinkedGanttIfChanged: async () => {
+    const { currentProject, simulationMode } = get();
+    if (!currentProject || simulationMode || !isTauri()) return;
+    if (pendingGanttSave && pendingGanttSave.projectId === currentProject.id) return;
+
+    const filePath = getProjectGanttPath(currentProject.id);
+    if (!filePath) return;
+
+    try {
+      const file = await readGanttFile(filePath);
+      const key = normalizeGanttPathKey(file.path);
+      const lastKnown = lastKnownGanttState.get(key);
+      if (lastKnown && file.modifiedMs <= lastKnown.modifiedMs && file.content === lastKnown.content) {
+        return;
+      }
+      if (lastKnown && file.content === lastKnown.content) {
+        lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
+        return;
+      }
+
+      const parsed = parseGanttFileContent(file.content);
+      if (!parsed) return;
+
+      lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
+      const updatedProject: ProjectData = {
+        ...parsed,
+        id: currentProject.id
+      };
+      persistProjectState(get, set, updatedProject, {}, { saveGantt: false });
+      applyProjectToWorkspace(get, set, updatedProject);
+    } catch {
+      // Ignore transient focus read errors
+    }
+  },
+
+  saveLinkedGanttFileNow: async () => {
+    const { currentProject, milestones } = get();
+    if (!currentProject || !isTauri()) return { success: false, message: '연결된 프로젝트가 없습니다.' };
+    const filePath = getProjectGanttPath(currentProject.id);
+    if (!filePath) return { success: false, message: '연결된 간트 파일이 없습니다.' };
+
+    const snapshot: ProjectData = {
+      ...currentProject,
+      milestones,
+      updatedAt: getTodayStr()
+    };
+    const content = serializeProjectForGanttFile(snapshot);
+    clearPendingGanttSave(currentProject.id);
+    pendingGanttSave = { projectId: currentProject.id, filePath, content };
+    lastKnownGanttState.delete(normalizeGanttPathKey(filePath));
+    set({ ganttFileStatus: 'saving', ganttFileError: null });
+    return flushPendingGanttSave(set);
   },
 
   addTeamMember: (member: TeamMember) => {
@@ -733,7 +1222,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const newMilestones = milestones.map(m => (m.owner === oldName ? { ...m, owner: updated.name } : m));
 
     get().updateProjectMeta({ members: newMembers, milestones: newMilestones });
-    set({ milestones: newMilestones });
   },
 
   deleteTeamMember: (name: string) => {
@@ -828,21 +1316,31 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const newUndo = undoStack.slice(0, -1);
     const newRedo = [milestones, ...redoStack];
 
-    ydoc.transact(() => {
+    runLocalYjsTransaction(() => {
       yMilestonesMap.clear();
       prevMilestones.forEach(m => yMilestonesMap.set(m.id, m));
     });
 
     const bounds = calculateTimelineRange(prevMilestones, currentProject?.targetLaunchDate);
-
-    set({
+    const nextState: Partial<MilestoneStoreState> = {
       milestones: prevMilestones,
       undoStack: newUndo,
       redoStack: newRedo,
       cascadeInfo: {},
       timelineStartStr: bounds.startDate,
       totalDays: bounds.totalDays
-    });
+    };
+
+    if (currentProject) {
+      persistProjectState(
+        get,
+        set,
+        { ...currentProject, milestones: prevMilestones, updatedAt: getTodayStr() },
+        nextState
+      );
+    } else {
+      set(nextState);
+    }
   },
 
   redo: () => {
@@ -853,21 +1351,31 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const newRedo = redoStack.slice(1);
     const newUndo = [...undoStack, milestones];
 
-    ydoc.transact(() => {
+    runLocalYjsTransaction(() => {
       yMilestonesMap.clear();
       nextMilestones.forEach(m => yMilestonesMap.set(m.id, m));
     });
 
     const bounds = calculateTimelineRange(nextMilestones, currentProject?.targetLaunchDate);
-
-    set({
+    const nextState: Partial<MilestoneStoreState> = {
       milestones: nextMilestones,
       undoStack: newUndo,
       redoStack: newRedo,
       cascadeInfo: {},
       timelineStartStr: bounds.startDate,
       totalDays: bounds.totalDays
-    });
+    };
+
+    if (currentProject) {
+      persistProjectState(
+        get,
+        set,
+        { ...currentProject, milestones: nextMilestones, updatedAt: getTodayStr() },
+        nextState
+      );
+    } else {
+      set(nextState);
+    }
   },
 
   updateMilestone: (id: string, partial: Partial<Milestone>, triggerCascade = false) => {
@@ -931,29 +1439,30 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         totalDays: bounds.totalDays
       });
     } else {
-      ydoc.transact(() => {
+      runLocalYjsTransaction(() => {
         newMilestones.forEach(item => {
           yMilestonesMap.set(item.id, item);
         });
       });
 
-      const { currentProject: cp, projects: pj } = get();
-      if (cp) {
-        const updatedCp = { ...cp, milestones: newMilestones, updatedAt: getTodayStr() };
-        const updatedPj = pj.map(p => (p.id === cp.id ? updatedCp : p));
-        try {
-          localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
-        } catch {}
-        set({ currentProject: updatedCp, projects: updatedPj });
-      }
-
-      set({
+      const nextState: Partial<MilestoneStoreState> = {
         milestones: newMilestones,
         timelineStartStr: bounds.startDate,
         totalDays: bounds.totalDays,
         undoStack: [...undoStack.slice(-20), milestones],
         redoStack: []
-      });
+      };
+
+      if (currentProject) {
+        persistProjectState(
+          get,
+          set,
+          { ...currentProject, milestones: newMilestones, updatedAt: getTodayStr() },
+          nextState
+        );
+      } else {
+        set(nextState);
+      }
     }
   },
 
@@ -983,31 +1492,32 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         totalDays: bounds.totalDays
       });
     } else {
-      ydoc.transact(() => {
+      runLocalYjsTransaction(() => {
         yMilestonesMap.delete(id);
         filtered.forEach(m => {
           yMilestonesMap.set(m.id, m);
         });
       });
 
-      const { currentProject: cp, projects: pj } = get();
-      if (cp) {
-        const updatedCp = { ...cp, milestones: filtered, updatedAt: getTodayStr() };
-        const updatedPj = pj.map(p => (p.id === cp.id ? updatedCp : p));
-        try {
-          localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
-        } catch {}
-        set({ currentProject: updatedCp, projects: updatedPj });
-      }
-
-      set({
+      const nextState: Partial<MilestoneStoreState> = {
         milestones: filtered,
         selectedId: null,
         timelineStartStr: bounds.startDate,
         totalDays: bounds.totalDays,
         undoStack: [...undoStack.slice(-20), milestones],
         redoStack: []
-      });
+      };
+
+      if (currentProject) {
+        persistProjectState(
+          get,
+          set,
+          { ...currentProject, milestones: filtered, updatedAt: getTodayStr() },
+          nextState
+        );
+      } else {
+        set(nextState);
+      }
 
       if (
         targetToDelete?.githubIssueNumber &&
@@ -1043,28 +1553,30 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       m.id === milestoneId || cascadeInfo[m.id] ? { ...m, updatedAt: nowIso } : m
     );
     if (!simulationMode) {
-      ydoc.transact(() => {
+      runLocalYjsTransaction(() => {
         stampedMilestones.forEach(m => {
           yMilestonesMap.set(m.id, m);
         });
       });
 
-      const { currentProject: cp, projects: pj } = get();
-      if (cp) {
-        const updatedCp = { ...cp, milestones: stampedMilestones, updatedAt: getTodayStr() };
-        const updatedPj = pj.map(p => (p.id === cp.id ? updatedCp : p));
-        try {
-          localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
-        } catch {}
-        set({ currentProject: updatedCp, projects: updatedPj });
-      }
-
       // `milestones` already holds the drag preview, so the undo entry must be the pre-drag state
-      set({
+      const nextState: Partial<MilestoneStoreState> = {
         milestones: stampedMilestones,
         undoStack: [...undoStack.slice(-20), before],
         redoStack: []
-      });
+      };
+
+      const { currentProject: cp } = get();
+      if (cp) {
+        persistProjectState(
+          get,
+          set,
+          { ...cp, milestones: stampedMilestones, updatedAt: getTodayStr() },
+          nextState
+        );
+      } else {
+        set(nextState);
+      }
     }
 
     const m = milestones.find(item => item.id === milestoneId);
@@ -1108,26 +1620,29 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   applySimulation: () => {
-    const { milestones, currentProject, projects } = get();
-    ydoc.transact(() => {
+    const { milestones, currentProject } = get();
+    runLocalYjsTransaction(() => {
       milestones.forEach(m => {
         yMilestonesMap.set(m.id, m);
       });
     });
 
     if (currentProject) {
-      const updatedCp = { ...currentProject, milestones, updatedAt: getTodayStr() };
-      const updatedPj = projects.map(p => (p.id === currentProject.id ? updatedCp : p));
-      try {
-        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedPj));
-      } catch {}
-      set({ currentProject: updatedCp, projects: updatedPj });
+      persistProjectState(
+        get,
+        set,
+        { ...currentProject, milestones, updatedAt: getTodayStr() },
+        {
+          simulationMode: false,
+          baselineMilestones: null
+        }
+      );
+    } else {
+      set({
+        simulationMode: false,
+        baselineMilestones: null
+      });
     }
-
-    set({
-      simulationMode: false,
-      baselineMilestones: null
-    });
     get().addNotification({
       type: 'info',
       title: '시뮬레이션 일정 확정',
@@ -1412,7 +1927,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   applyGitHubPull: async (selectedIds: string[]) => {
-    const { githubPreviewResult, milestones, currentProject, projects, integrationSettings } = get();
+    const { githubPreviewResult, milestones, integrationSettings } = get();
     if (!githubPreviewResult) {
       return { success: false, message: '먼저 변경 사항을 확인해주세요.' };
     }
@@ -1422,39 +1937,24 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       return { success: false, message: '가져올 항목을 선택해주세요.' };
     }
     const applied = applyValidatedGitHubPull(chosen, milestones);
-    ydoc.transact(() => {
-      yMilestonesMap.clear();
-      applied.milestones.forEach(m => yMilestonesMap.set(m.id, m));
-    });
     const updatedSettings: IntegrationSettings = {
       ...integrationSettings,
       github: { ...integrationSettings.github, lastSyncedAt: new Date().toISOString() }
     };
-    localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
-    if (currentProject) {
-      const bounds = calculateTimelineRange(applied.milestones, currentProject.targetLaunchDate);
-      const updatedProj = { ...currentProject, milestones: applied.milestones, updatedAt: getTodayStr() };
-      const updatedProjects = projects.map(p => (p.id === currentProject.id ? updatedProj : p));
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-      set({
-        milestones: applied.milestones,
-        currentProject: updatedProj,
-        projects: updatedProjects,
-        timelineStartStr: bounds.startDate,
-        totalDays: bounds.totalDays,
-        integrationSettings: updatedSettings,
-        githubPreviewResult: null
-      });
-    } else {
-      set({ milestones: applied.milestones, integrationSettings: updatedSettings, githubPreviewResult: null });
-    }
+    syncMilestonesFromIntegration(
+      get,
+      set,
+      applied.milestones,
+      updatedSettings,
+      { githubPreviewResult: null },
+      true
+    );
 
     return { success: true, message: `GitHub에서 ${applied.appliedCount}건 가져오기 완료` };
   },
 
   applyGitHubPush: async (selectedIds: string[]) => {
-    const { integrationSettings, milestones, currentProject, projects } = get();
+    const { integrationSettings, milestones } = get();
     if (!integrationSettings.github.token || !integrationSettings.github.repo) {
       return { success: false, message: 'GitHub 토큰 및 저장소를 먼저 설정해주세요.' };
     }
@@ -1469,10 +1969,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         [...milestones],
         selectedIds
       );
-      ydoc.transact(() => {
-        yMilestonesMap.clear();
-        res.milestones.forEach(m => yMilestonesMap.set(m.id, m));
-      });
       const updatedSettings: IntegrationSettings = {
         ...integrationSettings,
         github: {
@@ -1481,21 +1977,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           lastSyncedAt: new Date().toISOString()
         }
       };
-      localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-      if (currentProject) {
-        const updatedProj = { ...currentProject, milestones: res.milestones, updatedAt: getTodayStr() };
-        const updatedProjects = projects.map(p => (p.id === currentProject.id ? updatedProj : p));
-        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-        set({
-          milestones: res.milestones,
-          currentProject: updatedProj,
-          projects: updatedProjects,
-          integrationSettings: updatedSettings,
-          githubPreviewResult: null
-        });
-      } else {
-        set({ milestones: res.milestones, integrationSettings: updatedSettings, githubPreviewResult: null });
-      }
+      syncMilestonesFromIntegration(get, set, res.milestones, updatedSettings, { githubPreviewResult: null });
       return { success: true, message: `GitHub에 ${res.pushedCount}건 올리기 완료` };
     } catch (err: any) {
       return { success: false, message: err?.message || 'GitHub 올리기 실패' };
@@ -1505,7 +1987,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   syncGitHub: async () => {
-    const { integrationSettings, milestones, userProfile, currentProject, projects } = get();
+    const { integrationSettings, milestones, userProfile } = get();
     if (!integrationSettings.github.token || !integrationSettings.github.repo) {
       return { success: false, message: 'GitHub 토큰 및 저장소(owner/repo)를 먼저 설정해주세요.' };
     }
@@ -1520,11 +2002,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         true
       );
 
-      ydoc.transact(() => {
-        yMilestonesMap.clear();
-        res.mergedMilestones.forEach(m => yMilestonesMap.set(m.id, m));
-      });
-
       const updatedSettings = {
         ...integrationSettings,
         github: {
@@ -1532,27 +2009,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           lastSyncedAt: new Date().toISOString()
         }
       };
-      localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
-      if (currentProject) {
-        const bounds = calculateTimelineRange(res.mergedMilestones, currentProject.targetLaunchDate);
-        const updatedProj = { ...currentProject, milestones: res.mergedMilestones, updatedAt: getTodayStr() };
-        const updatedProjects = projects.map(p => (p.id === currentProject.id ? updatedProj : p));
-        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-        set({
-          milestones: res.mergedMilestones,
-          currentProject: updatedProj,
-          projects: updatedProjects,
-          timelineStartStr: bounds.startDate,
-          totalDays: bounds.totalDays,
-          integrationSettings: updatedSettings
-        });
-      } else {
-        set({
-          milestones: res.mergedMilestones,
-          integrationSettings: updatedSettings
-        });
-      }
+      syncMilestonesFromIntegration(get, set, res.mergedMilestones, updatedSettings, {}, true);
 
       get().addNotification({
         type: 'info',
@@ -1608,7 +2065,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   applyNotionSync: async (selectedIds: string[]) => {
-    const { notionPreviewItems, milestones, currentProject, projects, integrationSettings } = get();
+    const { notionPreviewItems, milestones, integrationSettings } = get();
     const selectedSet = new Set(selectedIds);
     const chosen = notionPreviewItems.filter(item => selectedSet.has(item.id));
     if (chosen.length === 0) {
@@ -1616,11 +2073,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
 
     const applied = applyValidatedNotionChanges(chosen, milestones);
-    ydoc.transact(() => {
-      yMilestonesMap.clear();
-      applied.milestones.forEach(m => yMilestonesMap.set(m.id, m));
-    });
-
     const updatedSettings = {
       ...integrationSettings,
       notion: {
@@ -1628,33 +2080,18 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         lastSyncedAt: new Date().toISOString()
       }
     };
-    localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
-    if (currentProject) {
-      const bounds = calculateTimelineRange(applied.milestones, currentProject.targetLaunchDate);
-      const updatedProj = { ...currentProject, milestones: applied.milestones, updatedAt: getTodayStr() };
-      const updatedProjects = projects.map(p => (p.id === currentProject.id ? updatedProj : p));
-      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-      set({
-        milestones: applied.milestones,
+    syncMilestonesFromIntegration(
+      get,
+      set,
+      applied.milestones,
+      updatedSettings,
+      {
         cascadeInfo: applied.cascadeInfo,
-        currentProject: updatedProj,
-        projects: updatedProjects,
-        timelineStartStr: bounds.startDate,
-        totalDays: bounds.totalDays,
-        integrationSettings: updatedSettings,
         notionPreviewItems: [],
         notionPreviewResult: null
-      });
-    } else {
-      set({
-        milestones: applied.milestones,
-        cascadeInfo: applied.cascadeInfo,
-        integrationSettings: updatedSettings,
-        notionPreviewItems: [],
-        notionPreviewResult: null
-      });
-    }
+      },
+      true
+    );
 
     get().addNotification({
       type: 'info',
@@ -1669,7 +2106,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   pushSelectedToNotion: async (selectedIds: string[]) => {
-    const { integrationSettings, milestones, currentProject, projects } = get();
+    const { integrationSettings, milestones } = get();
     if (!integrationSettings.notion.token || !integrationSettings.notion.databaseId) {
       return { success: false, message: 'Notion 토큰 및 데이터베이스 ID를 먼저 설정해주세요.' };
     }
@@ -1685,11 +2122,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         selectedIds
       );
 
-      ydoc.transact(() => {
-        yMilestonesMap.clear();
-        res.updatedMilestones.forEach(m => yMilestonesMap.set(m.id, m));
-      });
-
       const updatedSettings = {
         ...integrationSettings,
         notion: {
@@ -1697,28 +2129,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           lastSyncedAt: new Date().toISOString()
         }
       };
-      localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
-      if (currentProject) {
-        const updatedProj = { ...currentProject, milestones: res.updatedMilestones, updatedAt: getTodayStr() };
-        const updatedProjects = projects.map(p => (p.id === currentProject.id ? updatedProj : p));
-        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-        set({
-          milestones: res.updatedMilestones,
-          currentProject: updatedProj,
-          projects: updatedProjects,
-          integrationSettings: updatedSettings,
-          notionPreviewItems: [],
-          notionPreviewResult: null
-        });
-      } else {
-        set({
-          milestones: res.updatedMilestones,
-          integrationSettings: updatedSettings,
-          notionPreviewItems: [],
-          notionPreviewResult: null
-        });
-      }
+      syncMilestonesFromIntegration(get, set, res.updatedMilestones, updatedSettings, {
+        notionPreviewItems: [],
+        notionPreviewResult: null
+      });
 
       return { success: true, message: `Notion에 ${res.pushedCount}건 올리기 완료` };
     } catch (err: any) {
@@ -1729,7 +2143,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   pushAllToNotion: async () => {
-    const { integrationSettings, milestones, currentProject, projects } = get();
+    const { integrationSettings, milestones } = get();
     if (!integrationSettings.notion.token || !integrationSettings.notion.databaseId) {
       return { success: false, message: 'Notion 토큰 및 데이터베이스 ID를 먼저 설정해주세요.' };
     }
@@ -1741,11 +2155,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         milestones
       );
 
-      ydoc.transact(() => {
-        yMilestonesMap.clear();
-        res.updatedMilestones.forEach(m => yMilestonesMap.set(m.id, m));
-      });
-
       const updatedSettings = {
         ...integrationSettings,
         notion: {
@@ -1753,24 +2162,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           lastSyncedAt: new Date().toISOString()
         }
       };
-      localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
-      if (currentProject) {
-        const updatedProj = { ...currentProject, milestones: res.updatedMilestones, updatedAt: getTodayStr() };
-        const updatedProjects = projects.map(p => (p.id === currentProject.id ? updatedProj : p));
-        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-        set({
-          milestones: res.updatedMilestones,
-          currentProject: updatedProj,
-          projects: updatedProjects,
-          integrationSettings: updatedSettings
-        });
-      } else {
-        set({
-          milestones: res.updatedMilestones,
-          integrationSettings: updatedSettings
-        });
-      }
+      syncMilestonesFromIntegration(get, set, res.updatedMilestones, updatedSettings);
 
       get().addNotification({
         type: 'info',
@@ -1793,7 +2185,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   syncNotion: async () => {
-    const { integrationSettings, milestones, userProfile, currentProject, projects } = get();
+    const { integrationSettings, milestones, userProfile } = get();
     if (!integrationSettings.notion.token || !integrationSettings.notion.databaseId) {
       return { success: false, message: 'Notion 토큰 및 데이터베이스 ID를 먼저 설정해주세요.' };
     }
@@ -1806,12 +2198,6 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         userProfile?.nickname || '나'
       );
 
-      // Update Y.Doc Map
-      ydoc.transact(() => {
-        yMilestonesMap.clear();
-        res.mergedMilestones.forEach(m => yMilestonesMap.set(m.id, m));
-      });
-
       const updatedSettings = {
         ...integrationSettings,
         notion: {
@@ -1819,27 +2205,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           lastSyncedAt: new Date().toISOString()
         }
       };
-      localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
-      if (currentProject) {
-        const bounds = calculateTimelineRange(res.mergedMilestones, currentProject.targetLaunchDate);
-        const updatedProj = { ...currentProject, milestones: res.mergedMilestones };
-        const updatedProjects = projects.map(p => p.id === currentProject.id ? updatedProj : p);
-        localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
-        set({
-          milestones: res.mergedMilestones,
-          currentProject: updatedProj,
-          projects: updatedProjects,
-          timelineStartStr: bounds.startDate,
-          totalDays: bounds.totalDays,
-          integrationSettings: updatedSettings
-        });
-      } else {
-        set({
-          milestones: res.mergedMilestones,
-          integrationSettings: updatedSettings
-        });
-      }
+      syncMilestonesFromIntegration(get, set, res.mergedMilestones, updatedSettings, {}, true);
 
       get().addNotification({
         type: 'info',

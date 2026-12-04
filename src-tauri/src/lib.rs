@@ -445,12 +445,119 @@ async fn native_fetch(
 }
 
 const PLAN_MARKDOWN_MAX_BYTES: u64 = 1024 * 1024;
+const GANTT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanMarkdownFile {
     pub content: String,
     pub modified_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GanttFilePayload {
+    pub path: String,
+    pub content: String,
+    pub modified_ms: u64,
+}
+
+fn modified_ms_from_metadata(metadata: &std::fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn validate_gantt_file_path(raw_path: &str) -> Result<PathBuf, String> {
+    let trimmed = raw_path.trim();
+    let path = std::path::Path::new(trimmed);
+    if trimmed.is_empty() || !path.is_absolute() {
+        return Err("간트 파일 경로는 절대 경로여야 합니다.".into());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("상위 디렉터리(..)가 포함된 경로는 허용되지 않습니다.".into());
+    }
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    if !matches!(extension.as_deref(), Some("gantt") | Some("json")) {
+        return Err(".gantt 또는 .json 파일만 사용할 수 있습니다.".into());
+    }
+    Ok(strip_verbatim_drive_prefix(path))
+}
+
+#[tauri::command]
+fn read_gantt_file(file_path: String) -> Result<GanttFilePayload, String> {
+    let path = validate_gantt_file_path(&file_path)?;
+    let metadata = std::fs::metadata(&path).map_err(|e| format!("간트 파일을 찾을 수 없습니다: {}", e))?;
+    if !metadata.is_file() {
+        return Err("지정한 경로가 파일이 아닙니다.".into());
+    }
+    if metadata.len() > GANTT_FILE_MAX_BYTES {
+        return Err("간트 파일이 너무 큽니다 (10MB 초과).".into());
+    }
+    let content = std::fs::read_to_string(&path).map_err(|e| format!("간트 파일 읽기 실패: {}", e))?;
+    Ok(GanttFilePayload {
+        path: path.to_string_lossy().into_owned(),
+        content,
+        modified_ms: modified_ms_from_metadata(&metadata),
+    })
+}
+
+#[tauri::command]
+fn write_gantt_file(file_path: String, content: String) -> Result<u64, String> {
+    let path = validate_gantt_file_path(&file_path)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("상위 폴더 생성 실패: {}", e))?;
+    }
+
+    let temp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("hotaru"),
+        std::process::id()
+    );
+    let temp_path = path.with_file_name(temp_name);
+    std::fs::write(&temp_path, content.as_bytes())
+        .map_err(|e| format!("임시 간트 파일 쓰기 실패: {}", e))?;
+
+    if let Err(rename_err) = std::fs::rename(&temp_path, &path) {
+        let _ = std::fs::remove_file(&temp_path);
+        std::fs::write(&path, content.as_bytes())
+            .map_err(|e| format!("간트 파일 저장 실패 ({}): {}", rename_err, e))?;
+    }
+
+    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    Ok(modified_ms_from_metadata(&metadata))
+}
+
+#[tauri::command]
+fn get_startup_gantt_path() -> Option<String> {
+    std::env::args_os().skip(1).find_map(|arg| {
+        let path = PathBuf::from(&arg);
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        if !matches!(ext.as_str(), "gantt" | "json") {
+            return None;
+        }
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir().ok()?.join(path)
+        };
+        if resolved.is_file() {
+            Some(strip_verbatim_drive_prefix(&resolved).to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    })
 }
 
 /// Resolves a repository-relative markdown path and rejects anything that escapes the repository root.
@@ -520,7 +627,10 @@ pub fn run() {
             start_sync_server,
             stop_sync_server,
             get_bundled_mcp_info,
-            read_plan_markdown
+            read_plan_markdown,
+            read_gantt_file,
+            write_gantt_file,
+            get_startup_gantt_path
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -541,7 +651,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_allowed_url, is_valid_sync_token, resolve_plan_markdown_path, strip_verbatim_drive_prefix};
+    use super::{
+        is_allowed_url, is_valid_sync_token, read_gantt_file, resolve_plan_markdown_path,
+        strip_verbatim_drive_prefix, validate_gantt_file_path, write_gantt_file,
+    };
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -612,5 +725,25 @@ mod tests {
         assert!(resolve_plan_markdown_path(root_str, "docs/../../outside.md").is_err());
         let absolute = docs.join("plan.md");
         assert!(resolve_plan_markdown_path(root_str, absolute.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn gantt_file_path_validation_and_roundtrip() {
+        let root = std::env::temp_dir().join("hotaru-gantt-file-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("nested").join("roadmap.gantt");
+        let target_str = target.to_str().unwrap().to_string();
+
+        assert!(validate_gantt_file_path("relative/roadmap.gantt").is_err());
+        assert!(validate_gantt_file_path(root.join("roadmap.txt").to_str().unwrap()).is_err());
+        assert!(validate_gantt_file_path(root.join("..").join("roadmap.gantt").to_str().unwrap()).is_err());
+        assert!(validate_gantt_file_path(&target_str).is_ok());
+
+        let mtime = write_gantt_file(target_str.clone(), "{\"name\":\"Test\",\"milestones\":[]}\n".into()).unwrap();
+        assert!(mtime > 0);
+        let loaded = read_gantt_file(target_str).unwrap();
+        assert_eq!(loaded.content, "{\"name\":\"Test\",\"milestones\":[]}\n");
+        assert!(loaded.modified_ms >= mtime);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

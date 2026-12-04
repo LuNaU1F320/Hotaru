@@ -1,4 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
+import { stopBundledSyncServer } from './syncServer';
 
 export interface AppUpdateInfo {
   available: boolean;
@@ -11,9 +12,18 @@ export interface AppUpdateInfo {
 export interface UpdateDownloadProgress {
   downloaded: number;
   contentLength: number | null;
+  phase?: 'downloading' | 'installing';
 }
 
 let cachedUpdate: any = null;
+
+async function clearCachedUpdate(target?: any): Promise<void> {
+  const update = target ?? cachedUpdate;
+  if (cachedUpdate === update || !target) {
+    cachedUpdate = null;
+  }
+  await update?.close?.().catch(() => undefined);
+}
 
 export async function getCurrentAppVersion(): Promise<string> {
   if (!isTauri()) {
@@ -35,8 +45,8 @@ export async function checkForAppUpdate(): Promise<AppUpdateInfo> {
 
   const { check } = await import('@tauri-apps/plugin-updater');
   const update = await check();
+  await clearCachedUpdate();
   if (!update) {
-    cachedUpdate = null;
     return { available: false, currentVersion };
   }
 
@@ -69,21 +79,32 @@ export async function installAppUpdate(
   let downloaded = 0;
   let contentLength: number | null = null;
 
-  await update.downloadAndInstall((event: any) => {
-    if (event.event === 'Started') {
-      contentLength = event.data?.contentLength ?? null;
-      downloaded = 0;
-      onProgress?.({ downloaded, contentLength });
-    } else if (event.event === 'Progress') {
-      downloaded += event.data?.chunkLength ?? 0;
-      onProgress?.({ downloaded, contentLength });
-    } else if (event.event === 'Finished') {
-      if (contentLength !== null) {
-        downloaded = contentLength;
+  try {
+    await update.download((event: any) => {
+      if (event.event === 'Started') {
+        contentLength = event.data?.contentLength ?? null;
+        downloaded = 0;
+        onProgress?.({ downloaded, contentLength, phase: 'downloading' });
+      } else if (event.event === 'Progress') {
+        downloaded += event.data?.chunkLength ?? 0;
+        onProgress?.({ downloaded, contentLength, phase: 'downloading' });
+      } else if (event.event === 'Finished') {
+        if (contentLength !== null) {
+          downloaded = contentLength;
+        }
+        onProgress?.({ downloaded, contentLength, phase: 'downloading' });
       }
-      onProgress?.({ downloaded, contentLength });
-    }
-  });
+    });
+
+    onProgress?.({ downloaded, contentLength, phase: 'installing' });
+    // Release file locks held by the bundled Node Sync/MCP server before the NSIS updater exits the app.
+    await stopBundledSyncServer().catch(() => undefined);
+    await update.install({ restartAfterInstall: true });
+    cachedUpdate = null;
+  } catch (err) {
+    await clearCachedUpdate(update);
+    throw err;
+  }
 
   const { relaunch } = await import('@tauri-apps/plugin-process');
   await relaunch();

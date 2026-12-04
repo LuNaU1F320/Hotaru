@@ -84,7 +84,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               {installing && (
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                    <span>업데이트 다운로드 및 설치 중...</span>
+                    <span>
+                      {progress?.phase === 'installing'
+                        ? '업데이트 설치 실행 중...'
+                        : '업데이트 다운로드 중...'}
+                    </span>
                     <span>{percent !== null ? `${percent}%` : '진행 중'}</span>
                   </div>
                   <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { AVATAR_COLORS } from '../../types/milestone';
-import { X, Plus, Trash2 } from 'lucide-react';
+import { X, Plus, Trash2, FileCode2, FolderOpen, RefreshCw, Unlink, Save } from 'lucide-react';
 
 interface ProjectSettingsModalProps {
   isOpen: boolean;
@@ -9,7 +10,18 @@ interface ProjectSettingsModalProps {
 }
 
 export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOpen, onClose }) => {
-  const { currentProject, updateProjectMeta, addTeamMember, deleteTeamMember } = useMilestoneStore();
+  const {
+    currentProject,
+    ganttFilePaths,
+    ganttFileStatus,
+    ganttFileError,
+    updateProjectMeta,
+    addTeamMember,
+    deleteTeamMember,
+    linkProjectGanttFile,
+    unlinkProjectGanttFile,
+    reloadLinkedGanttFile
+  } = useMilestoneStore();
 
   const [name, setName] = useState('');
   const [targetLaunchDate, setTargetLaunchDate] = useState('');
@@ -18,6 +30,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
   const [autoCascade, setAutoCascade] = useState(true);
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberRole, setNewMemberRole] = useState('팀원');
+  const [fileFeedback, setFileFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (isOpen && currentProject) {
@@ -26,10 +39,60 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
       setDescription(currentProject.description || '');
       setCalendarMode(currentProject.settings?.calendarMode || 'calendar');
       setAutoCascade(currentProject.settings?.autoCascade ?? true);
+      setFileFeedback(null);
     }
   }, [isOpen, currentProject]);
 
   if (!isOpen || !currentProject) return null;
+
+  const linkedGanttPath = ganttFilePaths[currentProject.id] || '';
+
+  const handleLinkSavePath = async () => {
+    try {
+      const { save } = await import('@tauri-apps/plugin-dialog');
+      const baseName = (name.trim() || currentProject.name).replace(/\s+/g, '_');
+      const selected = await save({
+        defaultPath: linkedGanttPath || `${baseName}.gantt`,
+        filters: [{ name: 'Hotaru Gantt Project', extensions: ['gantt', 'json'] }]
+      });
+      if (typeof selected === 'string' && selected) {
+        const res = await linkProjectGanttFile(selected, 'save_current');
+        setFileFeedback({ ok: res.success, text: res.message });
+      }
+    } catch (err: any) {
+      setFileFeedback({ ok: false, text: err?.message || '간트 파일 지정에 실패했습니다.' });
+    }
+  };
+
+  const handleLinkExistingFile = async () => {
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: 'Hotaru Gantt Project', extensions: ['gantt', 'json'] }]
+      });
+      if (typeof selected === 'string' && selected) {
+        if (
+          currentProject.milestones.length > 0 &&
+          !confirm('선택한 .gantt 파일의 내용으로 현재 프로젝트 일정을 덮어쓸까요?')
+        ) {
+          return;
+        }
+        const res = await linkProjectGanttFile(selected, 'load_from_file');
+        setFileFeedback({ ok: res.success, text: res.message });
+      }
+    } catch (err: any) {
+      setFileFeedback({ ok: false, text: err?.message || '기존 간트 파일 연결에 실패했습니다.' });
+    }
+  };
+
+  const handleReloadLinkedFile = async () => {
+    const res = await reloadLinkedGanttFile();
+    setFileFeedback({
+      ok: res.success,
+      text: res.success ? '디스크의 최신 .gantt 파일로 다시 불러왔습니다.' : res.message || '다시 불러오기 실패'
+    });
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,6 +199,90 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
               </label>
             </div>
           </div>
+
+          {isTauri() && (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <FileCode2 className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>로컬 간트 파일 연결 (.gantt · Git/VCS 자동 저장)</span>
+                </span>
+                {linkedGanttPath && (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      ganttFileStatus === 'error'
+                        ? 'bg-rose-100 text-rose-700'
+                        : ganttFileStatus === 'saving'
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-emerald-100 text-emerald-700'
+                    }`}
+                  >
+                    {ganttFileStatus === 'error'
+                      ? '오류'
+                      : ganttFileStatus === 'saving'
+                      ? '저장 중...'
+                      : '자동 저장 활성'}
+                  </span>
+                )}
+              </div>
+
+              <div className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-[11px] text-slate-600 break-all">
+                {linkedGanttPath || '연결된 파일이 없습니다. 경로를 지정하면 수정 시 자동으로 해당 .gantt 파일에 저장됩니다.'}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleLinkSavePath()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{linkedGanttPath ? '다른 경로에 저장/변경' : '파일 위치 지정'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLinkExistingFile()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>기존 파일 연결</span>
+                </button>
+                {linkedGanttPath && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleReloadLinkedFile()}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>다시 불러오기</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        unlinkProjectGanttFile();
+                        setFileFeedback({ ok: true, text: '로컬 간트 파일 연결을 해제했습니다.' });
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-rose-50 text-rose-600 border border-rose-200"
+                    >
+                      <Unlink className="w-3.5 h-3.5" />
+                      <span>연결 해제</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {(fileFeedback || ganttFileError) && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    fileFeedback?.ok && !ganttFileError ? 'text-emerald-700' : 'text-rose-600'
+                  }`}
+                >
+                  {ganttFileError || fileFeedback?.text}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Team Members */}
           <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
