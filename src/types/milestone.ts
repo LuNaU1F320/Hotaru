@@ -3,6 +3,9 @@ export type MilestoneStatus = 'on_track' | 'at_risk' | 'delayed';
 /** Workflow stage shown as Kanban columns. Independent from MilestoneStatus (health). */
 export type MilestoneStage = 'todo' | 'in_progress' | 'review' | 'done';
 
+/** Development / release phase used for categorizing and filtering tasks. */
+export type MilestonePhase = 'prototype' | 'alpha' | 'beta' | 'release';
+
 export interface Subtask {
   id: string;
   title: string;
@@ -78,8 +81,12 @@ export interface Milestone {
   category?: string;
   /** Workflow stage. When missing, getMilestoneStage derives it from subtasks and dates. */
   stage?: MilestoneStage;
+  /** Development / release phase (prototype / alpha / beta / release). */
+  phase?: MilestonePhase;
   /** Sort key inside a Kanban column (ascending). */
   boardRank?: number;
+  /** Sort key for Gantt row ordering (ascending). */
+  ganttOrder?: number;
   // External Integration links & Sync metadata
   githubIssueNumber?: number;
   githubIssueUrl?: string;

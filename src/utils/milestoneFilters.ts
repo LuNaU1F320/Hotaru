@@ -31,6 +31,7 @@ export interface MilestoneFilterCriteria {
   filterOwner: string;
   filterFeature: string;
   filterTask: string;
+  filterPhase?: string;
 }
 
 export function getUniqueOwners(milestones: Milestone[]): string[] {
@@ -81,6 +82,14 @@ export function getFilteredMilestones(
         if (!isCompleted) return false;
       } else if (criteria.filterTask === 'diamond') {
         if (!m.isDiamond) return false;
+      }
+    }
+
+    if (criteria.filterPhase && criteria.filterPhase !== 'all') {
+      if (criteria.filterPhase === 'unassigned') {
+        if (m.phase) return false;
+      } else if (m.phase !== criteria.filterPhase) {
+        return false;
       }
     }
 

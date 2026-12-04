@@ -58,6 +58,9 @@ const remoteBackend = {
   async updateMilestone(milestoneId, patch) {
     return bridgeRequest(`/api/milestones/${encodeURIComponent(milestoneId)}`, 'PATCH', patch);
   },
+  async reorderMilestones(args) {
+    return bridgeRequest('/api/milestones/reorder', 'POST', args);
+  },
   async setPlanDocSnapshot(milestoneId, path, snapshot) {
     return bridgeRequest('/api/plan-doc-snapshot', 'POST', { milestoneId, path, snapshot });
   },

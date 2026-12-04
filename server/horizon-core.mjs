@@ -125,6 +125,84 @@ export function assertValidStage(stage) {
   }
 }
 
+// --- Development / release phase (prototype / alpha / beta / release) ---
+export const MILESTONE_PHASES = ['prototype', 'alpha', 'beta', 'release'];
+
+export function assertValidPhase(phase) {
+  if (phase === undefined || phase === null) return;
+  if (!MILESTONE_PHASES.includes(phase)) {
+    throw new Error(`phase '${phase}'는 유효하지 않습니다. 허용값: ${MILESTONE_PHASES.join(', ')}`);
+  }
+}
+
+// --- Gantt row ordering ---
+export const GANTT_ORDER_STEP = 1000;
+const MIN_ORDER_GAP = 1e-6;
+
+function ganttIdNumber(m) {
+  return parseInt(String(m.id || '').replace(/\D/g, ''), 10) || 0;
+}
+
+/** Keep in sync with sortByGanttOrder in src/utils/ganttOrder.ts. */
+export function sortByGanttOrder(list) {
+  return [...list].sort((a, b) => {
+    const oa = typeof a.ganttOrder === 'number' && Number.isFinite(a.ganttOrder) ? a.ganttOrder : null;
+    const ob = typeof b.ganttOrder === 'number' && Number.isFinite(b.ganttOrder) ? b.ganttOrder : null;
+    if (oa !== null && ob !== null && oa !== ob) return oa - ob;
+    if (oa !== null && ob === null) return -1;
+    if (oa === null && ob !== null) return 1;
+    return ganttIdNumber(a) - ganttIdNumber(b) || String(a.id).localeCompare(String(b.id));
+  });
+}
+
+export function computeGanttOrderBetween(prev, next) {
+  if (prev === undefined && next === undefined) return GANTT_ORDER_STEP;
+  if (prev === undefined) return next - GANTT_ORDER_STEP;
+  if (next === undefined) return prev + GANTT_ORDER_STEP;
+  if (next - prev < MIN_ORDER_GAP) return null;
+  return (prev + next) / 2;
+}
+
+export function planGanttMove(milestones, id, beforeId, now = new Date().toISOString()) {
+  const sorted = sortByGanttOrder(milestones);
+  const target = sorted.find(m => m.id === id);
+  if (!target || beforeId === id) return null;
+
+  const currentIdx = sorted.findIndex(m => m.id === id);
+  const currentNext = sorted[currentIdx + 1]?.id ?? null;
+  if (currentNext === beforeId) return null;
+
+  const others = sorted.filter(m => m.id !== id);
+  if (beforeId !== null && !others.some(m => m.id === beforeId)) return null;
+  const insertAt = beforeId ? others.findIndex(m => m.id === beforeId) : others.length;
+
+  const prev = others[insertAt - 1];
+  const next = others[insertAt];
+  const allRanked = others.every(m => typeof m.ganttOrder === 'number' && Number.isFinite(m.ganttOrder));
+
+  const changes = new Map();
+  let order = null;
+  if (allRanked) {
+    order = computeGanttOrderBetween(prev?.ganttOrder, next?.ganttOrder);
+  }
+  if (order === null) {
+    const ordered = [...others.slice(0, insertAt), target, ...others.slice(insertAt)];
+    ordered.forEach((m, i) => {
+      const r = (i + 1) * GANTT_ORDER_STEP;
+      if (m.id === id) order = r;
+      else if (m.ganttOrder !== r) changes.set(m.id, { ganttOrder: r });
+    });
+  }
+  changes.set(id, { ganttOrder: order, updatedAt: now });
+
+  return sortByGanttOrder(
+    milestones.map(m => {
+      const patch = changes.get(m.id);
+      return patch ? { ...m, ...patch } : m;
+    })
+  );
+}
+
 export function deterministicHash(input) {
   let h1 = 0x811c9dc5;
   let h2 = 0x811c9dc5 ^ 0x9e3779b9;
@@ -294,11 +372,23 @@ export function generateProjectBriefingMarkdown(projectName, milestones, targetL
     return d >= 0 && d <= 7;
   });
 
+  const phaseCounts = { prototype: 0, alpha: 0, beta: 0, release: 0 };
+  let hasAnyPhase = false;
+  for (const m of milestones) {
+    if (MILESTONE_PHASES.includes(m.phase)) {
+      phaseCounts[m.phase]++;
+      hasAnyPhase = true;
+    }
+  }
+
   const lines = [
     `# Project Briefing: ${projectName}`,
     `- **기준일**: ${today}${targetLaunchDate ? ` | **목표 출시일**: ${targetLaunchDate}` : ''} | **예상 완료일**: ${maxEnd}`,
     `- **전체 마일스톤**: ${total}개 | **서브태스크 진척률**: ${pct}% (${doneSub}/${totalSub})`,
     `- **상태 요약**: 정상 ${total - delayed.length - atRisk.length} / 주의 ${atRisk.length} / 지연 ${delayed.length}`,
+    ...(hasAnyPhase
+      ? [`- **태스크 단계**: 프로토타입 ${phaseCounts.prototype} / 알파 ${phaseCounts.alpha} / 베타 ${phaseCounts.beta} / 릴리즈 ${phaseCounts.release}`]
+      : []),
     ''
   ];
 

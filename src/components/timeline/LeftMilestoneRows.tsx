@@ -2,10 +2,17 @@ import React from 'react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { shortDate } from '../../engine/dateUtils';
 import { getFilteredMilestones, inferMilestoneCategory } from '../../utils/milestoneFilters';
-import { AlertTriangle } from 'lucide-react';
+import { getPhaseMeta } from '../../utils/milestonePhase';
+import { Milestone } from '../../types/milestone';
+import { AlertTriangle, GripVertical } from 'lucide-react';
 import { ROW_HEIGHT } from './GanttGrid';
 
-export const LeftMilestoneRows: React.FC = () => {
+interface LeftMilestoneRowsProps {
+  draggingId?: string | null;
+  onStartRowDrag?: (e: React.MouseEvent | React.TouchEvent, milestone: Milestone) => void;
+}
+
+export const LeftMilestoneRows: React.FC<LeftMilestoneRowsProps> = ({ draggingId, onStartRowDrag }) => {
   const {
     milestones,
     currentProject,
@@ -16,7 +23,8 @@ export const LeftMilestoneRows: React.FC = () => {
     searchQuery,
     filterOwner,
     filterFeature,
-    filterTask
+    filterTask,
+    filterPhase
   } = useMilestoneStore();
 
   const members = currentProject?.members || [];
@@ -24,7 +32,8 @@ export const LeftMilestoneRows: React.FC = () => {
     searchQuery,
     filterOwner,
     filterFeature,
-    filterTask
+    filterTask,
+    filterPhase
   });
 
   return (
@@ -54,6 +63,8 @@ export const LeftMilestoneRows: React.FC = () => {
           const progress = totalSub > 0 ? Math.round((doneSub / totalSub) * 100) : 0;
           const unresolvedBlockers = m.blockers.filter(b => b.tag === '블로커 발생' && !b.resolved).length;
           const category = inferMilestoneCategory(m);
+          const phaseMeta = getPhaseMeta(m.phase);
+          const isDraggingRow = draggingId === m.id;
 
           const dotColor =
             m.status === 'delayed' || cascade
@@ -67,18 +78,35 @@ export const LeftMilestoneRows: React.FC = () => {
               key={m.id}
               style={{ height: `${ROW_HEIGHT}px` }}
               onClick={() => openDrawer(m.id)}
+              onMouseDown={(e) => onStartRowDrag?.(e, m)}
+              onTouchStart={(e) => onStartRowDrag?.(e, m)}
               onMouseEnter={() => setHoveredMilestone(m.id)}
               onMouseLeave={() => setHoveredMilestone(null)}
-              className={`px-3.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                isSelected ? 'bg-indigo-50/75' : 'hover:bg-slate-50/90'
+              className={`group px-3.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                isDraggingRow
+                  ? 'bg-indigo-50/90 ring-1 ring-inset ring-indigo-300 cursor-grabbing'
+                  : isSelected
+                  ? 'bg-indigo-50/75'
+                  : 'hover:bg-slate-50/90'
               }`}
             >
-              <div className="min-w-0 flex-1 flex items-center gap-2.5">
+              <div className="min-w-0 flex-1 flex items-center gap-2">
+                <span
+                  className="text-slate-300 group-hover:text-slate-500 shrink-0 cursor-grab active:cursor-grabbing -ml-1"
+                  title="위아래로 드래그하여 순서 변경"
+                >
+                  <GripVertical className="w-3.5 h-3.5" />
+                </span>
                 <span className={`w-2.5 h-2.5 rounded-full shrink-0 ring-4 ${dotColor}`} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[10px] font-bold text-slate-400 shrink-0">{m.id}</span>
                     <span className="text-xs font-semibold text-slate-800 truncate">{m.title}</span>
+                    {phaseMeta && (
+                      <span className={`shrink-0 px-1.5 py-0.2 rounded text-[9px] font-bold border ${phaseMeta.badgeClass}`}>
+                        {phaseMeta.label}
+                      </span>
+                    )}
                     {m.githubIssueNumber && (
                       <span className="shrink-0 text-[9px] font-bold px-1 rounded bg-slate-100 text-slate-600 border border-slate-200" title={`GitHub Issue #${m.githubIssueNumber}`}>
                         #{m.githubIssueNumber}

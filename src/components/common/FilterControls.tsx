@@ -2,6 +2,7 @@ import React from 'react';
 import { Search, RotateCcw } from 'lucide-react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { getUniqueCategories, getUniqueOwners } from '../../utils/milestoneFilters';
+import { PHASES } from '../../utils/milestonePhase';
 
 /** Search box and owner / feature / task filters shared by the Gantt and Kanban views. */
 export const FilterControls: React.FC = () => {
@@ -15,6 +16,8 @@ export const FilterControls: React.FC = () => {
     setFilterFeature,
     filterTask,
     setFilterTask,
+    filterPhase,
+    setFilterPhase,
     resetFilters
   } = useMilestoneStore();
 
@@ -24,7 +27,8 @@ export const FilterControls: React.FC = () => {
     Boolean(searchQuery.trim()) ||
     filterOwner !== 'all' ||
     filterFeature !== 'all' ||
-    filterTask !== 'all';
+    filterTask !== 'all' ||
+    filterPhase !== 'all';
 
   return (
     <>
@@ -83,6 +87,21 @@ export const FilterControls: React.FC = () => {
           <option value="incomplete">진행 중</option>
           <option value="completed">완료됨</option>
           <option value="diamond">주요 기점</option>
+        </select>
+
+        <select
+          aria-label="태스크 단계 필터"
+          value={filterPhase}
+          onChange={(e) => setFilterPhase(e.target.value)}
+          className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+        >
+          <option value="all">단계: 전체</option>
+          {PHASES.map(p => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+          <option value="unassigned">미지정</option>
         </select>
 
         {hasActiveFilter && (

@@ -113,6 +113,41 @@ describe('commitDrag', () => {
     expect(useMilestoneStore.getState().milestones[0].startDate).toBe('2999-01-01');
     expect(yMilestonesMap.get('M1')?.startDate).toBe('2999-01-01');
   });
+
+  it('persists vertical row reorder during drag and undoes in one step', () => {
+    const before = [ms('M1'), ms('M2'), ms('M3')];
+    reset(before);
+    const reordered = [
+      ms('M3', { ganttOrder: 1000 }),
+      ms('M1', { ganttOrder: 2000 }),
+      ms('M2', { ganttOrder: 3000 })
+    ];
+    useMilestoneStore.getState().applyDragPreview(reordered, {});
+    useMilestoneStore.getState().commitDrag('M3', 0, before);
+
+    expect(useMilestoneStore.getState().milestones.map(m => m.id)).toEqual(['M3', 'M1', 'M2']);
+    expect(yMilestonesMap.get('M3')?.ganttOrder).toBe(1000);
+
+    useMilestoneStore.getState().undo();
+    expect(useMilestoneStore.getState().milestones.map(m => m.id)).toEqual(['M1', 'M2', 'M3']);
+    expect(yMilestonesMap.get('M3')?.ganttOrder).toBeUndefined();
+  });
+});
+
+describe('moveMilestoneRow', () => {
+  it('moves a Gantt row before target and undoes cleanly', () => {
+    reset([ms('M1'), ms('M2'), ms('M3')]);
+    useMilestoneStore.getState().moveMilestoneRow('M3', 'M1');
+
+    const state = useMilestoneStore.getState();
+    expect(state.milestones.map(m => m.id)).toEqual(['M3', 'M1', 'M2']);
+    expect(yMilestonesMap.get('M3')?.ganttOrder).toBe(1000);
+    expect(state.undoStack).toHaveLength(1);
+
+    state.undo();
+    expect(useMilestoneStore.getState().milestones.map(m => m.id)).toEqual(['M1', 'M2', 'M3']);
+    expect(yMilestonesMap.get('M3')?.ganttOrder).toBeUndefined();
+  });
 });
 
 describe('updateMilestone (via shared commit helper)', () => {

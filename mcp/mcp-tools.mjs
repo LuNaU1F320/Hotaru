@@ -1,9 +1,11 @@
 import { z } from 'zod';
-import { MILESTONE_STAGES, deriveStage } from '../server/horizon-core.mjs';
+import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage } from '../server/horizon-core.mjs';
 import { buildPlanDocLinkFromFile, buildPlanDocSnapshot } from './plan-doc.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
+const PHASE_LABELS = { prototype: '프로토타입', alpha: '알파', beta: '베타', release: '릴리즈' };
 const stageSchema = z.enum(MILESTONE_STAGES);
+const phaseSchema = z.enum(MILESTONE_PHASES);
 
 function okResult(text, structured) {
   return {
@@ -19,7 +21,7 @@ function errResult(message) {
 }
 
 /**
- * Registers the 10 Model-Agnostic MCP Tools and 2 MCP Resources on any McpServer instance.
+ * Registers the 11 Model-Agnostic MCP Tools and 2 MCP Resources on any McpServer instance.
  * `backend` abstracts either direct in-process Y.Doc access (Streamable HTTP) or HTTP client calls (Stdio).
  */
 export function registerHorizonMcpTools(server, backend) {
@@ -79,7 +81,7 @@ export function registerHorizonMcpTools(server, backend) {
           if (format === 'json') return okResult(JSON.stringify(m, null, 2));
           const md = [
             `# [${m.id}] ${m.title}`,
-            `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status} | **단계**: ${STAGE_LABELS[deriveStage(m)]}`,
+            `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}`,
             `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
             m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
             `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
@@ -107,10 +109,11 @@ export function registerHorizonMcpTools(server, backend) {
     'list_milestones',
     {
       title: 'List Milestones',
-      description: '상태, 칸반 단계, 담당자, 활성 블로커 여부, 마감 기간으로 마일스톤을 필터링하여 조회합니다. 각 항목의 stage는 지정값 또는 진행률·일정으로 추정한 단계입니다.',
+      description: '상태, 칸반 단계, 태스크 단계(프로토타입/알파/베타/릴리즈), 담당자, 활성 블로커 여부, 마감 기간으로 마일스톤을 필터링하여 조회합니다. 각 항목의 stage는 지정값 또는 진행률·일정으로 추정한 단계입니다.',
       inputSchema: {
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional().describe('상태(건강도) 필터'),
         stage: stageSchema.optional().describe('칸반 단계 필터 (todo/in_progress/review/done)'),
+        phase: z.enum([...MILESTONE_PHASES, 'unassigned']).optional().describe('태스크 단계 필터 (prototype/alpha/beta/release/unassigned)'),
         owner: z.string().optional().describe('담당자 이름(부분 일치)'),
         hasActiveBlocker: z.boolean().optional().describe('미해결 블로커 존재 여부'),
         dueBefore: z.string().optional().describe('종료일 상한 (YYYY-MM-DD)'),
@@ -122,6 +125,11 @@ export function registerHorizonMcpTools(server, backend) {
         let items = (await backend.listMilestones()).map(m => ({ ...m, stage: deriveStage(m) }));
         if (filters.status) items = items.filter(m => m.status === filters.status);
         if (filters.stage) items = items.filter(m => m.stage === filters.stage);
+        if (filters.phase) {
+          items = filters.phase === 'unassigned'
+            ? items.filter(m => !m.phase)
+            : items.filter(m => m.phase === filters.phase);
+        }
         if (filters.owner) {
           const q = filters.owner.toLowerCase();
           items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
@@ -155,6 +163,7 @@ export function registerHorizonMcpTools(server, backend) {
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('종료일 (YYYY-MM-DD)'),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional().default('on_track'),
         stage: stageSchema.optional().describe('칸반 단계. 생략 시 진행률·일정으로 추정'),
+        phase: phaseSchema.optional().describe('태스크 단계 (prototype/alpha/beta/release)'),
         isDiamond: z.boolean().optional().default(false),
         predecessors: z.array(z.string()).optional().default([]),
         briefing: z.string().optional().default('').describe('작업 브리핑 및 핵심 목표'),
@@ -212,13 +221,15 @@ export function registerHorizonMcpTools(server, backend) {
     'update_milestone',
     {
       title: 'Update Milestone',
-      description: '마일스톤의 일정, 상태, 칸반 단계, 담당자, 브리핑, 선행 의존성을 수정합니다. autoCascade=true이면 후행 일정도 자동 연쇄 조정됩니다.',
+      description: '마일스톤의 일정, 상태, 칸반 단계, 태스크 단계, 간트 행 순서, 담당자, 브리핑, 선행 의존성을 수정합니다. autoCascade=true이면 후행 일정도 자동 연쇄 조정됩니다.',
       inputSchema: {
         milestoneId: z.string().describe('대상 마일스톤 ID (예: "M2")'),
         title: z.string().optional(),
         owner: z.string().optional(),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional(),
         stage: stageSchema.optional().describe('칸반 단계 (todo/in_progress/review/done)'),
+        phase: phaseSchema.nullable().optional().describe('태스크 단계 (prototype/alpha/beta/release, null로 지정 시 해제)'),
+        ganttOrder: z.number().finite().optional().describe('간트 행 정렬 키 (숫자 오름차순)'),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         briefing: z.string().optional(),
@@ -238,6 +249,42 @@ export function registerHorizonMcpTools(server, backend) {
         );
       } catch (err) {
         return errResult(err.message);
+      }
+    }
+  );
+
+  // 5-0. reorder_milestones
+  server.registerTool(
+    'reorder_milestones',
+    {
+      title: 'Reorder Milestones',
+      description: '간트 차트에서 마일스톤을 상하로 이동하거나 전체 행 순서를 재정렬합니다. milestoneId와 beforeId/targetIndex/deltaRows 중 하나를 지정하거나, orderedIds 배열로 전체 순서를 지정하세요.',
+      inputSchema: {
+        milestoneId: z.string().optional().describe('이동할 마일스톤 ID (예: "M3")'),
+        beforeId: z.string().nullable().optional().describe('이 ID의 바로 앞(위)으로 이동 (null이면 맨 아래로 이동)'),
+        targetIndex: z.number().int().min(0).optional().describe('이동할 0-based 행 인덱스'),
+        deltaRows: z.number().int().optional().describe('상하 이동 칸 수 (음수=위로, 양수=아래로)'),
+        orderedIds: z.array(z.string()).optional().describe('전체 마일스톤 ID 순서 배열 (예: ["M3", "M1", "M2"])')
+      }
+    },
+    async (args) => {
+      try {
+        const res = await backend.reorderMilestones(args);
+        const orderSummary = (res.milestones || []).map((m, idx) => ({
+          index: idx,
+          id: m.id,
+          title: m.title,
+          phase: m.phase ?? null,
+          ganttOrder: m.ganttOrder
+        }));
+        return okResult(
+          res.changed
+            ? `간트 행 순서 변경 완료: ${orderSummary.map(m => m.id).join(' → ')}`
+            : `이미 해당 위치에 있어 변경 사항이 없습니다.`,
+          orderSummary
+        );
+      } catch (err) {
+        return errResult(`순서 변경 실패: ${err.message}`);
       }
     }
   );

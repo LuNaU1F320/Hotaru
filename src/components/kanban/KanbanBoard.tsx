@@ -28,7 +28,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ onOpenAddModal }) => {
     searchQuery,
     filterOwner,
     filterFeature,
-    filterTask
+    filterTask,
+    filterPhase
   } = useMilestoneStore();
 
   const today = getTodayStr();
@@ -39,8 +40,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ onOpenAddModal }) => {
   });
 
   const columns = useMemo(
-    () => groupByStage(getFilteredMilestones(milestones, { searchQuery, filterOwner, filterFeature, filterTask }), today),
-    [milestones, searchQuery, filterOwner, filterFeature, filterTask, today]
+    () => groupByStage(getFilteredMilestones(milestones, { searchQuery, filterOwner, filterFeature, filterTask, filterPhase }), today),
+    [milestones, searchQuery, filterOwner, filterFeature, filterTask, filterPhase, today]
   );
 
   // Stage of every milestone (not only visible ones), used for the "선행 대기" badge.

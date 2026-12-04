@@ -64,7 +64,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(10);
+    expect(tools.tools).toHaveLength(11);
 
     await stdioClient.callTool({
       name: 'create_milestone',
@@ -175,6 +175,50 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     const restList = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
     expect(restList.milestones.find((m: any) => m.id === 'M2').stage).toBe('done');
 
+    // Task phase (prototype/alpha/beta/release) & Gantt row reorder round trip
+    const phaseCreate: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M1', phase: 'prototype' }
+    });
+    expect(phaseCreate.isError).toBeFalsy();
+
+    const phaseUpdate: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M2', phase: 'alpha' }
+    });
+    expect(phaseUpdate.isError).toBeFalsy();
+
+    const byPhase: any = await stdioClient.callTool({
+      name: 'list_milestones',
+      arguments: { phase: 'prototype' }
+    });
+    expect(byPhase.content[0].text).toContain('조회된 마일스톤 1개');
+    expect(byPhase.content[0].text).toContain('"id": "M1"');
+
+    const unassignedPhase: any = await stdioClient.callTool({
+      name: 'list_milestones',
+      arguments: { phase: 'unassigned' }
+    });
+    expect(unassignedPhase.content[0].text).toContain('조회된 마일스톤 1개');
+    expect(unassignedPhase.content[0].text).toContain('"id": "M3"');
+
+    const badPhase = await fetch(`http://127.0.0.1:${port}/api/milestones/M2`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phase: 'gamma' })
+    });
+    expect(badPhase.status).toBe(400);
+
+    const reorderDelta: any = await stdioClient.callTool({
+      name: 'reorder_milestones',
+      arguments: { milestoneId: 'M3', deltaRows: -2 }
+    });
+    expect(reorderDelta.isError).toBeFalsy();
+    expect(reorderDelta.content[0].text).toContain('M3 → M1 → M2');
+
+    const afterDeltaRest = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(afterDeltaRest.milestones.map((m: any) => m.id)).toEqual(['M3', 'M1', 'M2']);
+
     await stdioClient.close();
 
     // 2. Streamable HTTP MCP Client (/mcp)
@@ -185,7 +229,23 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(10);
+    expect(httpTools.tools).toHaveLength(11);
+
+    const reorderFull: any = await httpClient.callTool({
+      name: 'reorder_milestones',
+      arguments: { orderedIds: ['M2', 'M3', 'M1'] }
+    });
+    expect(reorderFull.isError).toBeFalsy();
+    expect(reorderFull.content[0].text).toContain('M2 → M3 → M1');
+
+    const clearPhase: any = await httpClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M2', phase: null }
+    });
+    expect(clearPhase.isError).toBeFalsy();
+    const afterClearRest = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(afterClearRest.milestones.map((m: any) => m.id)).toEqual(['M2', 'M3', 'M1']);
+    expect(afterClearRest.milestones.find((m: any) => m.id === 'M2').phase).toBeUndefined();
 
     const listRes: any = await httpClient.callTool({
       name: 'list_milestones',

@@ -7,6 +7,7 @@ import { BlockerThread } from './BlockerThread';
 import { PlanDocSection } from './PlanDocSection';
 import { MilestoneStage, MilestoneStatus } from '../../types/milestone';
 import { STAGES, getMilestoneStage } from '../../utils/milestoneStage';
+import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
 import { MILESTONE_CATEGORIES, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { openExternalUrl } from '../../utils/externalLink';
 import { X, Trash2, UserPlus, ExternalLink, GitBranch, Database, RefreshCw, FileText, Unlink } from 'lucide-react';
@@ -204,7 +205,7 @@ export const MilestoneDrawer: React.FC = () => {
 
               <div className="min-w-0">
                 <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 truncate">
-                  단계
+                  칸반 단계
                 </label>
                 <select
                   value={getMilestoneStage(milestone)}
@@ -214,6 +215,26 @@ export const MilestoneDrawer: React.FC = () => {
                 >
                   {STAGES.map(s => (
                     <option key={s.id} value={s.id}>{s.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="min-w-0 sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 truncate">
+                  태스크 단계
+                </label>
+                <select
+                  value={milestone.phase ?? ''}
+                  onChange={(e) =>
+                    updateMilestone(milestone.id, {
+                      phase: isMilestonePhase(e.target.value) ? e.target.value : undefined
+                    })
+                  }
+                  className="w-full min-w-0 px-2.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                >
+                  <option value="">미지정</option>
+                  {PHASES.map(p => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
                   ))}
                 </select>
               </div>

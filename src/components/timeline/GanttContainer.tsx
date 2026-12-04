@@ -12,14 +12,19 @@ import { useGanttWheelZoom } from './useGanttWheelZoom';
 import { addDays, diffDays, shortDate } from '../../engine/dateUtils';
 import { propagateCascade } from '../../engine/cascadeEngine';
 import { getFilteredMilestones } from '../../utils/milestoneFilters';
+import { planGanttMove, resolveBeforeIdForVisibleIndex } from '../../utils/ganttOrder';
 import { Milestone } from '../../types/milestone';
 
 interface DragState {
   id: string;
-  mode: 'move' | 'resize';
+  mode: 'move' | 'resize' | 'reorder';
   startX: number;
   startY: number;
+  startScrollTop: number;
+  origIndex: number;
+  origVisibleIds: string[];
   lastDeltaDays: number;
+  lastTargetIndex: number;
   hasPreviewed: boolean;
   moved: boolean;
   snapshotDates: Record<string, { startDate: string; endDate: string }>;
@@ -49,10 +54,13 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     filterOwner,
     filterFeature,
     filterTask,
+    filterPhase,
     resetFilters,
     undo,
     undoStack
   } = useMilestoneStore();
+
+  const [draggingId, setDraggingId] = useState<string | null>(null);
 
   const [tooltip, setTooltip] = useState<{ visible: boolean; x: number; y: number; text: string }>({
     visible: false,
@@ -106,7 +114,8 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     searchQuery,
     filterOwner,
     filterFeature,
-    filterTask
+    filterTask,
+    filterPhase
   });
 
   useGanttWheelZoom({
@@ -116,13 +125,45 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     isDraggingRef: dragStateRef
   });
 
+  const cleanupDragListeners = () => {
+    document.body.classList.remove('dragging-active');
+    setDraggingId(null);
+    setTooltip(prev => ({ ...prev, visible: false }));
+    window.removeEventListener('mousemove', onDragMove);
+    window.removeEventListener('mouseup', onDragEnd);
+    window.removeEventListener('touchmove', onDragMove);
+    window.removeEventListener('touchend', onDragEnd);
+    window.removeEventListener('keydown', onDragKeyDown);
+  };
+
+  const onDragKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    const ds = dragStateRef.current;
+    if (!ds) return;
+    if (ds.hasPreviewed) {
+      applyDragPreview(ds.origMilestones, {});
+    }
+    if (ds.moved) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 400);
+    }
+    cleanupDragListeners();
+    dragStateRef.current = null;
+  };
+
   const startDrag = (
     e: React.MouseEvent | React.TouchEvent,
     milestone: Milestone,
-    mode: 'move' | 'resize'
+    mode: 'move' | 'resize' | 'reorder'
   ) => {
     if ('button' in e && e.button !== 0) return;
     e.stopPropagation();
+
+    const origVisibleIds = visibleMilestones.map(vm => vm.id);
+    const origIndex = origVisibleIds.indexOf(milestone.id);
+    if (origIndex === -1) return;
 
     const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
     const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
@@ -137,7 +178,11 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
       mode,
       startX: clientX,
       startY: clientY,
+      startScrollTop: scrollContainerRef.current?.scrollTop ?? 0,
+      origIndex,
+      origVisibleIds,
       lastDeltaDays: 0,
+      lastTargetIndex: origIndex,
       hasPreviewed: false,
       moved: false,
       snapshotDates,
@@ -149,6 +194,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     window.addEventListener('mouseup', onDragEnd);
     window.addEventListener('touchmove', onDragMove, { passive: false });
     window.addEventListener('touchend', onDragEnd);
+    window.addEventListener('keydown', onDragKeyDown);
   };
 
   const onDragMove = (e: MouseEvent | TouchEvent) => {
@@ -158,16 +204,44 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
     const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
     const dx = clientX - ds.startX;
+    const dy = clientY - ds.startY;
+    const scrollDeltaY = scrollContainerRef.current ? scrollContainerRef.current.scrollTop - ds.startScrollTop : 0;
+    const effectiveDy = dy + scrollDeltaY;
 
-    if (Math.abs(dx) > 4) {
-      ds.moved = true;
+    const thresholdMet =
+      ds.mode === 'resize'
+        ? Math.abs(dx) > 4
+        : ds.mode === 'reorder'
+        ? Math.abs(effectiveDy) > 4
+        : Math.abs(dx) > 4 || Math.abs(effectiveDy) > 4;
+
+    if (thresholdMet) {
+      if (!ds.moved) {
+        ds.moved = true;
+        setDraggingId(ds.id);
+      }
       if (e.cancelable) e.preventDefault();
     }
     if (!ds.moved) return;
 
-    const deltaDays = Math.round(dx / dayWidth);
+    const currentDayWidth = useMilestoneStore.getState().dayWidth;
+    const targetIndex =
+      ds.mode === 'resize'
+        ? ds.origIndex
+        : Math.max(
+            0,
+            Math.min(ds.origVisibleIds.length - 1, ds.origIndex + Math.round(effectiveDy / ROW_HEIGHT))
+          );
 
-    if (ds.hasPreviewed && deltaDays === ds.lastDeltaDays) {
+    const rowChanged = targetIndex !== ds.origIndex;
+    const deltaDays =
+      ds.mode === 'reorder'
+        ? 0
+        : ds.mode === 'move' && rowChanged && Math.abs(dx) < 12
+        ? 0
+        : Math.round(dx / currentDayWidth);
+
+    if (ds.hasPreviewed && deltaDays === ds.lastDeltaDays && targetIndex === ds.lastTargetIndex) {
       setTooltip(prev =>
         prev.visible
           ? { ...prev, x: clientX + 14, y: clientY - 34 }
@@ -176,31 +250,56 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
       return;
     }
 
-    const currentMilestones: Milestone[] = JSON.parse(JSON.stringify(ds.origMilestones));
+    let currentMilestones: Milestone[] = JSON.parse(JSON.stringify(ds.origMilestones));
     const target = currentMilestones.find(m => m.id === ds.id);
     if (!target) return;
 
-    if (ds.mode === 'move') {
+    if (ds.mode === 'move' && deltaDays !== 0) {
       target.startDate = addDays(ds.snapshotDates[target.id].startDate, deltaDays);
       target.endDate = addDays(ds.snapshotDates[target.id].endDate, deltaDays);
-    } else if (ds.mode === 'resize') {
+    } else if (ds.mode === 'resize' && deltaDays !== 0) {
       const origStart = ds.snapshotDates[target.id].startDate;
       const newEnd = addDays(ds.snapshotDates[target.id].endDate, deltaDays);
       target.endDate = diffDays(origStart, newEnd) >= 0 ? newEnd : origStart;
     }
 
-    const cascadeResult = propagateCascade(currentMilestones, [target.id], ds.snapshotDates);
+    const cascadeResult =
+      deltaDays !== 0 ? propagateCascade(currentMilestones, [target.id], ds.snapshotDates) : {};
+
+    if (rowChanged) {
+      const beforeId = resolveBeforeIdForVisibleIndex(
+        currentMilestones,
+        ds.origVisibleIds,
+        ds.id,
+        targetIndex
+      );
+      const reordered = planGanttMove(currentMilestones, ds.id, beforeId);
+      if (reordered) {
+        currentMilestones = reordered;
+      }
+    }
+
     applyDragPreview(currentMilestones, cascadeResult);
 
     const sign = deltaDays > 0 ? `+${deltaDays}일` : `${deltaDays}일`;
+    let tooltipText = '';
+    if (deltaDays !== 0 && rowChanged) {
+      tooltipText = `${target.title}: ${shortDate(target.startDate)} ~ ${shortDate(target.endDate)} (${sign}) · ${ds.origIndex + 1}→${targetIndex + 1}번 칸`;
+    } else if (rowChanged) {
+      tooltipText = `${target.title}: 순서 이동 (${ds.origIndex + 1} → ${targetIndex + 1}번 칸)`;
+    } else {
+      tooltipText = `${target.title}: ${shortDate(target.startDate)} ~ ${shortDate(target.endDate)} (${sign})`;
+    }
+
     setTooltip({
       visible: true,
       x: clientX + 14,
       y: clientY - 34,
-      text: `${target.title}: ${shortDate(target.startDate)} ~ ${shortDate(target.endDate)} (${sign})`
+      text: tooltipText
     });
 
     ds.lastDeltaDays = deltaDays;
+    ds.lastTargetIndex = targetIndex;
     ds.hasPreviewed = true;
   };
 
@@ -208,13 +307,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     const ds = dragStateRef.current;
     if (!ds) return;
 
-    document.body.classList.remove('dragging-active');
-    setTooltip(prev => ({ ...prev, visible: false }));
-
-    window.removeEventListener('mousemove', onDragMove);
-    window.removeEventListener('mouseup', onDragEnd);
-    window.removeEventListener('touchmove', onDragMove);
-    window.removeEventListener('touchend', onDragEnd);
+    cleanupDragListeners();
 
     if (ds.moved) {
       suppressClickRef.current = true;
@@ -225,12 +318,19 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
       }, 400);
     }
 
-    if (ds.moved && ds.lastDeltaDays !== 0) {
+    const rowChanged = ds.lastTargetIndex !== ds.origIndex;
+    if (ds.moved && (ds.lastDeltaDays !== 0 || rowChanged)) {
       commitDrag(ds.id, ds.lastDeltaDays, ds.origMilestones);
       if (!useMilestoneStore.getState().simulationMode) {
         const title = ds.origMilestones.find(m => m.id === ds.id)?.title || ds.id;
         const sign = ds.lastDeltaDays > 0 ? `+${ds.lastDeltaDays}` : `${ds.lastDeltaDays}`;
-        showUndoNotice(`${title} ${ds.mode === 'resize' ? '기간' : '일정'} ${sign}일 변경`);
+        if (ds.lastDeltaDays !== 0 && rowChanged) {
+          showUndoNotice(`${title} 일정 ${sign}일 · 순서 변경`);
+        } else if (rowChanged) {
+          showUndoNotice(`${title} 순서 변경`);
+        } else {
+          showUndoNotice(`${title} ${ds.mode === 'resize' ? '기간' : '일정'} ${sign}일 변경`);
+        }
       }
     }
 
@@ -315,6 +415,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
       window.removeEventListener('mouseup', onDragEnd);
       window.removeEventListener('touchmove', onDragMove);
       window.removeEventListener('touchend', onDragEnd);
+      window.removeEventListener('keydown', onDragKeyDown);
       window.removeEventListener('mousemove', onPanMove);
       window.removeEventListener('mouseup', onPanEnd);
       window.removeEventListener('touchmove', onPanMove);
@@ -368,19 +469,28 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
       >
         <div className="flex min-w-max min-h-full">
           {/* Left Sticky Column */}
-          <LeftMilestoneRows />
+          <LeftMilestoneRows
+            draggingId={draggingId}
+            onStartRowDrag={(e, m) => startDrag(e, m, 'reorder')}
+          />
 
           {/* Right Gantt Chart Column */}
           <div className="relative shrink-0 bg-white" style={{ width: `${totalWidth}px` }}>
             <TimelineDateHeader />
             <div className="relative" style={{ height: `${totalHeight}px` }}>
-              <GanttGrid />
+              <GanttGrid rowCount={visibleMilestones.length} />
               <DependencySvg />
 
               {/* Milestone Bars and Diamonds Layer */}
               <div className="relative z-15">
                 {visibleMilestones.map(m => (
-                  <div key={m.id} className="relative w-full" style={{ height: `${ROW_HEIGHT}px` }}>
+                  <div
+                    key={m.id}
+                    className={`relative w-full transition-colors ${
+                      draggingId === m.id ? 'bg-indigo-50/55' : ''
+                    }`}
+                    style={{ height: `${ROW_HEIGHT}px` }}
+                  >
                     <GhostBar currentMilestone={m} />
                     {m.isDiamond ? (
                       <DiamondMarker

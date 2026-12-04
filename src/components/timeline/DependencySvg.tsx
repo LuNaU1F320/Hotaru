@@ -16,14 +16,16 @@ export const DependencySvg: React.FC = () => {
     searchQuery,
     filterOwner,
     filterFeature,
-    filterTask
+    filterTask,
+    filterPhase
   } = useMilestoneStore();
 
   const visibleMilestones = getFilteredMilestones(milestones, {
     searchQuery,
     filterOwner,
     filterFeature,
-    filterTask
+    filterTask,
+    filterPhase
   });
 
   const totalWidth = totalDays * dayWidth;

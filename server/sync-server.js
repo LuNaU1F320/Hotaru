@@ -17,11 +17,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   addDays,
+  assertValidPhase,
   assertValidStage,
   computeMilestoneSyncHash,
   createBaseSnapshot,
   findCyclePath,
+  GANTT_ORDER_STEP,
   generateProjectBriefingMarkdown,
+  planGanttMove,
   previewGitHubOnServer,
   previewNotionOnServer,
   propagateCascade,
@@ -30,6 +33,7 @@ import {
   pushMilestoneToNotionOnServer,
   pushSelectedToGitHubOnServer,
   pushSelectedToNotionOnServer,
+  sortByGanttOrder,
   syncGitHubOnServer
 } from './horizon-core.mjs';
 import { registerHorizonMcpTools } from '../mcp/mcp-tools.mjs';
@@ -143,11 +147,7 @@ wsUtils.setPersistence({
 });
 
 function sortMilestones(arr) {
-  return [...arr].sort((a, b) => {
-    const numA = parseInt(String(a.id || '').replace(/\D/g, ''), 10) || 0;
-    const numB = parseInt(String(b.id || '').replace(/\D/g, ''), 10) || 0;
-    return numA - numB || String(a.id).localeCompare(String(b.id));
-  });
+  return sortByGanttOrder(arr);
 }
 
 function getLiveDoc(room = ROOM_NAME) {
@@ -243,6 +243,7 @@ const backend = {
     }, 0);
     const id = input.id && !milestones.some(m => m.id === input.id) ? input.id : `M${maxNum + 1}`;
     assertValidStage(input.stage);
+    assertValidPhase(input.phase);
     const preds = input.predecessors || [];
     for (const pId of preds) {
       if (!milestones.some(m => m.id === pId)) {
@@ -264,6 +265,8 @@ const backend = {
       isDiamond: Boolean(input.isDiamond),
       predecessors: preds,
       ...(input.stage ? { stage: input.stage } : {}),
+      ...(input.phase ? { phase: input.phase } : {}),
+      ...(typeof input.ganttOrder === 'number' && Number.isFinite(input.ganttOrder) ? { ganttOrder: input.ganttOrder } : {}),
       briefing: input.briefing || '',
       subtasks: [{ id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title: '세부 실행 계획 수립', done: false }],
       blockers: [],
@@ -359,6 +362,7 @@ const backend = {
     }
 
     assertValidStage(patch.stage);
+    assertValidPhase(patch.phase);
 
     if (patch.predecessors) {
       for (const pId of patch.predecessors) {
@@ -377,18 +381,88 @@ const backend = {
 
     const { autoCascade = true, ...fields } = patch;
     const cleanPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    const clearPhase = cleanPatch.phase === null;
+    if (clearPhase) delete cleanPatch.phase;
     cloned[idx] = {
       ...cloned[idx],
       ...cleanPatch,
       updatedAt: new Date().toISOString()
     };
+    if (clearPhase) delete cloned[idx].phase;
 
     let cascadeEffects = {};
     if (autoCascade && (cleanPatch.startDate || cleanPatch.endDate || cleanPatch.predecessors)) {
       cascadeEffects = propagateCascade(cloned, [milestoneId], preDates);
     }
-    replaceMilestonesInDoc(cloned);
-    return { milestone: cloned[idx], cascadeEffects };
+    const saved = replaceMilestonesInDoc(cloned);
+    return { milestone: saved.find(m => m.id === milestoneId) || cloned[idx], cascadeEffects };
+  },
+
+  async reorderMilestones({ milestoneId, beforeId, targetIndex, deltaRows, orderedIds } = {}) {
+    const milestones = getMilestones();
+    const now = new Date().toISOString();
+
+    if (Array.isArray(orderedIds)) {
+      if (orderedIds.length === 0) {
+        throw new Error('orderedIds는 비어 있을 수 없습니다.');
+      }
+      const seen = new Set();
+      const byId = new Map(milestones.map(m => [m.id, m]));
+      for (const id of orderedIds) {
+        if (!byId.has(id)) {
+          throw new Error(`마일스톤 '${id}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ')}`);
+        }
+        if (seen.has(id)) {
+          throw new Error(`orderedIds에 중복된 ID '${id}'가 있습니다.`);
+        }
+        seen.add(id);
+      }
+      const arranged = [
+        ...orderedIds.map(id => byId.get(id)),
+        ...milestones.filter(m => !seen.has(m.id))
+      ];
+      const next = arranged.map((m, i) => {
+        const nextOrder = (i + 1) * GANTT_ORDER_STEP;
+        const prevIdx = milestones.findIndex(item => item.id === m.id);
+        const changed = prevIdx !== i || m.ganttOrder !== nextOrder;
+        return changed ? { ...m, ganttOrder: nextOrder, updatedAt: now } : m;
+      });
+      const saved = replaceMilestonesInDoc(next);
+      return { changed: true, milestones: saved };
+    }
+
+    if (!milestoneId) {
+      throw new Error('milestoneId 또는 orderedIds를 지정해야 합니다.');
+    }
+    if (!milestones.some(m => m.id === milestoneId)) {
+      throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ')}`);
+    }
+
+    let resolvedBeforeId;
+    if (beforeId !== undefined) {
+      if (beforeId !== null && !milestones.some(m => m.id === beforeId)) {
+        throw new Error(`대상 beforeId '${beforeId}'를 찾을 수 없습니다.`);
+      }
+      resolvedBeforeId = beforeId;
+    } else if (typeof targetIndex === 'number' && Number.isFinite(targetIndex)) {
+      const others = milestones.filter(m => m.id !== milestoneId);
+      const clamped = Math.max(0, Math.min(others.length, Math.trunc(targetIndex)));
+      resolvedBeforeId = clamped < others.length ? others[clamped].id : null;
+    } else if (typeof deltaRows === 'number' && Number.isFinite(deltaRows)) {
+      const curIdx = milestones.findIndex(m => m.id === milestoneId);
+      const others = milestones.filter(m => m.id !== milestoneId);
+      const nextIdx = Math.max(0, Math.min(others.length, curIdx + Math.trunc(deltaRows)));
+      resolvedBeforeId = nextIdx < others.length ? others[nextIdx].id : null;
+    } else {
+      throw new Error('beforeId, targetIndex, deltaRows 또는 orderedIds 중 하나를 지정해야 합니다.');
+    }
+
+    const reordered = planGanttMove(milestones, milestoneId, resolvedBeforeId, now);
+    if (!reordered) {
+      return { changed: false, milestones };
+    }
+    const saved = replaceMilestonesInDoc(reordered);
+    return { changed: true, milestones: saved };
   },
 
   async deleteMilestone(milestoneId) {
@@ -678,7 +752,27 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/milestones' && req.method === 'GET') {
-      return sendJson(res, 200, { milestones: getMilestones() });
+      let items = getMilestones();
+      const phaseParam = url.searchParams.get('phase');
+      if (phaseParam === 'unassigned') items = items.filter(m => !m.phase);
+      else if (phaseParam) {
+        assertValidPhase(phaseParam);
+        items = items.filter(m => m.phase === phaseParam);
+      }
+      const statusParam = url.searchParams.get('status');
+      if (statusParam) items = items.filter(m => m.status === statusParam);
+      const ownerParam = url.searchParams.get('owner');
+      if (ownerParam) {
+        const q = ownerParam.toLowerCase();
+        items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+      }
+      return sendJson(res, 200, { milestones: items });
+    }
+
+    if (pathname === '/api/milestones/reorder' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await backend.reorderMilestones(body);
+      return sendJson(res, 200, result);
     }
 
     if (pathname === '/api/milestones' && req.method === 'POST') {

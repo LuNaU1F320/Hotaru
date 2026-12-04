@@ -31,6 +31,7 @@ import {
   writeGanttFile
 } from '../services/ganttFile';
 import { planBoardMove } from '../utils/milestoneStage';
+import { planGanttMove, sortByGanttOrder } from '../utils/ganttOrder';
 import { pushMilestoneToGitHub, closeGitHubIssue } from '../integrations/githubClient';
 import { syncFromNotion, pushMilestoneToNotion } from '../integrations/notionClient';
 import {
@@ -118,6 +119,7 @@ interface MilestoneStoreState {
   filterOwner: string | 'all';
   filterFeature: string | 'all';
   filterTask: string | 'all';
+  filterPhase: string | 'all';
   filterStatus: string | 'all';
 
   // Undo / Redo history
@@ -175,6 +177,7 @@ interface MilestoneStoreState {
   setFilterOwner: (owner: string | 'all') => void;
   setFilterFeature: (feature: string | 'all') => void;
   setFilterTask: (task: string | 'all') => void;
+  setFilterPhase: (phase: string | 'all') => void;
   setFilterStatus: (status: string | 'all') => void;
   resetFilters: () => void;
 
@@ -184,6 +187,8 @@ interface MilestoneStoreState {
   deleteMilestone: (id: string) => void;
   /** Kanban move: set stage and place before `beforeId` (null = end of column). One undo step. */
   moveMilestoneOnBoard: (id: string, toStage: MilestoneStage, beforeId: string | null) => void;
+  /** Gantt vertical row move: place `id` before `beforeId` (null = end of list). One undo step. */
+  moveMilestoneRow: (id: string, beforeId: string | null) => void;
   undo: () => void;
   redo: () => void;
 
@@ -613,6 +618,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   filterOwner: 'all',
   filterFeature: 'all',
   filterTask: 'all',
+  filterPhase: 'all',
   filterStatus: 'all',
   undoStack: [],
   redoStack: [],
@@ -669,13 +675,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         const { currentProject, simulationMode } = get();
         if (!currentProject) return;
 
-        const arr = Array.from(yMilestonesMap.values());
-        if (arr.length > 0) {
-          arr.sort((a, b) => {
-            const numA = parseInt(a.id.replace(/\D/g, ''), 10) || 0;
-            const numB = parseInt(b.id.replace(/\D/g, ''), 10) || 0;
-            return numA - numB;
-          });
+        const rawArr = Array.from(yMilestonesMap.values());
+        if (rawArr.length > 0) {
+          const arr = sortByGanttOrder(rawArr);
 
           const bounds = calculateTimelineRange(arr, currentProject.targetLaunchDate);
           if (localYjsDepth === 0 && !isApplyingGanttFile && !simulationMode) {
@@ -1300,12 +1302,16 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     set({ filterTask: task });
   },
 
+  setFilterPhase: (phase: string | 'all') => {
+    set({ filterPhase: phase });
+  },
+
   setFilterStatus: (status: string | 'all') => {
     set({ filterStatus: status });
   },
 
   resetFilters: () => {
-    set({ searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'all', filterStatus: 'all' });
+    set({ searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'all', filterPhase: 'all', filterStatus: 'all' });
   },
 
   undo: () => {
@@ -1468,6 +1474,12 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
   moveMilestoneOnBoard: (id: string, toStage: MilestoneStage, beforeId: string | null) => {
     const next = planBoardMove(get().milestones, id, toStage, beforeId);
+    if (!next) return;
+    commitMilestones(get, set, next);
+  },
+
+  moveMilestoneRow: (id: string, beforeId: string | null) => {
+    const next = planGanttMove(get().milestones, id, beforeId);
     if (!next) return;
     commitMilestones(get, set, next);
   },

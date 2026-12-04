@@ -9,9 +9,14 @@ import {
 
 export const ROW_HEIGHT = 64;
 
-export const GanttGrid: React.FC = () => {
+interface GanttGridProps {
+  rowCount?: number;
+}
+
+export const GanttGrid: React.FC<GanttGridProps> = ({ rowCount }) => {
   const { totalDays, dayWidth, milestones, timelineStartStr, currentProject } = useMilestoneStore();
-  const totalHeight = milestones.length * ROW_HEIGHT;
+  const visibleRowCount = rowCount ?? milestones.length;
+  const totalHeight = visibleRowCount * ROW_HEIGHT;
 
   const today = getTodayStr();
   const todayOffset = diffDays(timelineStartStr, today);
@@ -46,7 +51,7 @@ export const GanttGrid: React.FC = () => {
       })}
 
       {/* Horizontal row dividers */}
-      {milestones.map((_, idx) => (
+      {Array.from({ length: visibleRowCount }).map((_, idx) => (
         <div
           key={idx}
           style={{ top: `${(idx + 1) * ROW_HEIGHT}px` }}
