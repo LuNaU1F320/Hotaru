@@ -90,9 +90,9 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-2xs select-none">
       <div className="max-w-[1800px] mx-auto px-4 sm:px-6 py-2.5">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
           {/* Left: Back to Hub + Project Title & Dates */}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 xl:min-w-0">
             <button
               onClick={returnToHub}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
@@ -200,7 +200,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
           </div>
 
           {/* Right: Actions, Undo/Redo, Avatars, Simulation, Add */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 xl:shrink-0 [&>*]:whitespace-nowrap">
             {/* Undo / Redo */}
             <div className="inline-flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200">
               <button
@@ -228,7 +228,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
               title="프로젝트 설정 (목표일, 설명, 팀 멤버)"
             >
               <Settings className="w-3.5 h-3.5 text-slate-600" />
-              <span>설정</span>
+              <span className="xl:hidden 2xl:inline">설정</span>
             </button>
 
             {/* Export File */}
@@ -238,7 +238,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
               title="현재 프로젝트를 파일(.gantt)로 내보내기 (백업 또는 다른 PC로 공유)"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>파일 내보내기</span>
+              <span className="xl:hidden 2xl:inline">파일 내보내기</span>
             </button>
 
             {/* External Integrations (GitHub & Notion) */}
@@ -252,7 +252,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
               title="GitHub Issues 및 Notion 데이터베이스와 일정을 실시간 연동/동기화합니다."
             >
               <GitBranch className="w-3.5 h-3.5 text-indigo-600" />
-              <span>외부 연동</span>
+              <span className="xl:hidden 2xl:inline">외부 연동</span>
               {(integrationSettings.github.enabled || integrationSettings.notion.enabled) && (
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               )}
@@ -313,7 +313,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
               title="로그아웃 및 프로필 전환"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">로그아웃</span>
+              <span className="xl:hidden 2xl:inline">로그아웃</span>
             </button>
 
             {/* Simulation Mode Toggle */}
@@ -322,7 +322,7 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
               title="시뮬레이션 모드를 켜면 기존 일정(점선 고스트 바)과 비교하며 안전하게 일정을 시험해볼 수 있습니다."
             >
               <Layers className="w-3.5 h-3.5 text-indigo-600" />
-              <span className="text-xs font-semibold text-slate-700">시뮬레이션</span>
+              <span className="text-xs font-semibold text-slate-700 xl:hidden 2xl:inline">시뮬레이션</span>
               <div className="relative inline-flex items-center">
                 <input
                   type="checkbox"
