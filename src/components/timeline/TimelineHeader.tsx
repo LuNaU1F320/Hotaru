@@ -60,7 +60,7 @@ export const TimelineHeader: React.FC = () => {
             <button
               onClick={() => stepDayWidth(-1)}
               disabled={dayWidth <= DAY_WIDTH_MIN}
-              title="축소 (-)"
+              title="축소 (Ctrl+휠 다운)"
               aria-label="타임라인 축소"
               className="px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
             >
@@ -69,7 +69,7 @@ export const TimelineHeader: React.FC = () => {
             <button
               onClick={() => stepDayWidth(1)}
               disabled={dayWidth >= DAY_WIDTH_MAX}
-              title="확대 (+)"
+              title="확대 (Ctrl+휠 업)"
               aria-label="타임라인 확대"
               className="px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
             >

@@ -8,6 +8,7 @@ import { DiamondMarker } from './DiamondMarker';
 import { DependencySvg } from './DependencySvg';
 import { GhostBar } from './GhostBar';
 import { EmptyMilestonesView } from './EmptyMilestonesView';
+import { useGanttWheelZoom } from './useGanttWheelZoom';
 import { addDays, diffDays, shortDate } from '../../engine/dateUtils';
 import { propagateCascade } from '../../engine/cascadeEngine';
 import { getFilteredMilestones } from '../../utils/milestoneFilters';
@@ -100,6 +101,20 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<DragState | null>(null);
   const panStateRef = useRef<PanState | null>(null);
+
+  const visibleMilestones = getFilteredMilestones(milestones, {
+    searchQuery,
+    filterOwner,
+    filterFeature,
+    filterTask
+  });
+
+  useGanttWheelZoom({
+    scrollContainerRef,
+    dayWidth,
+    enabled: visibleMilestones.length > 0,
+    isDraggingRef: dragStateRef
+  });
 
   const startDrag = (
     e: React.MouseEvent | React.TouchEvent,
@@ -315,13 +330,6 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
       </section>
     );
   }
-
-  const visibleMilestones = getFilteredMilestones(milestones, {
-    searchQuery,
-    filterOwner,
-    filterFeature,
-    filterTask
-  });
 
   if (visibleMilestones.length === 0) {
     return (

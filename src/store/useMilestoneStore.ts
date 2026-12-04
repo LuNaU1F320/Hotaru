@@ -231,6 +231,13 @@ export function zoomLevelForDayWidth(width: number): 'day' | 'week' | 'month' | 
   return 'quarter';
 }
 
+/** Returns the adjacent step in DAY_WIDTH_STEPS (+1 widens, -1 narrows), clamped at the ends. */
+export function getNextDayWidth(current: number, direction: 1 | -1): number {
+  const narrower = DAY_WIDTH_STEPS.filter(w => w < current);
+  const wider = DAY_WIDTH_STEPS.filter(w => w > current);
+  return direction > 0 ? (wider[0] ?? current) : (narrower[narrower.length - 1] ?? current);
+}
+
 function readWorkspaceView(): WorkspaceView {
   try {
     return localStorage.getItem(STORAGE_KEY_WORKSPACE_VIEW) === 'kanban' ? 'kanban' : 'gantt';
@@ -770,10 +777,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   stepDayWidth: (direction: 1 | -1) => {
-    const current = get().dayWidth;
-    const narrower = DAY_WIDTH_STEPS.filter(w => w < current);
-    const wider = DAY_WIDTH_STEPS.filter(w => w > current);
-    const nextWidth = direction > 0 ? (wider[0] ?? current) : (narrower[narrower.length - 1] ?? current);
+    const nextWidth = getNextDayWidth(get().dayWidth, direction);
     set({ dayWidth: nextWidth, zoomLevel: zoomLevelForDayWidth(nextWidth) });
   },
 
