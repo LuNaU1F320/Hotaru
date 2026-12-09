@@ -387,8 +387,16 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
     const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
 
-    if (isMouse && e.button === 1) {
-      e.preventDefault();
+    // Native horizontal/vertical scrollbar drags fire mousedown on the container; let the browser handle them.
+    if (isMouse) {
+      const rect = container.getBoundingClientRect();
+      const inScrollbarX = clientX >= rect.left + container.clientLeft + container.clientWidth;
+      const inScrollbarY = clientY >= rect.top + container.clientTop + container.clientHeight;
+      if (inScrollbarX || inScrollbarY) return;
+
+      if (e.button === 1) {
+        e.preventDefault();
+      }
     }
 
     panStateRef.current = {
@@ -425,7 +433,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
 
   if (milestones.length === 0) {
     return (
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-[500px]">
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-0">
         <TimelineHeader />
         <EmptyMilestonesView onOpenAddModal={onOpenAddModal} />
       </section>
@@ -434,7 +442,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
 
   if (visibleMilestones.length === 0) {
     return (
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-[500px]">
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-0">
         <TimelineHeader />
         <div className="flex-1 flex flex-col items-center justify-center p-10 gap-3 text-center">
           <p className="text-sm font-semibold text-slate-700">조건에 맞는 마일스톤이 없습니다.</p>
@@ -454,7 +462,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
   const totalHeight = visibleMilestones.length * ROW_HEIGHT;
 
   return (
-    <section className="relative bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-[540px]">
+    <section className="relative bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-0">
       <TimelineHeader />
 
       <div
@@ -463,7 +471,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
         onClickCapture={handleClickCapture}
         onMouseDown={startPan}
         onTouchStart={startPan}
-        className={`relative overflow-x-auto flex-1 bg-white select-none ${
+        className={`relative overflow-auto flex-1 min-h-0 bg-white select-none ${
           isPanning ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
@@ -477,7 +485,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
           {/* Right Gantt Chart Column */}
           <div className="relative shrink-0 bg-white" style={{ width: `${totalWidth}px` }}>
             <TimelineDateHeader />
-            <div className="relative" style={{ height: `${totalHeight}px` }}>
+            <div className="relative z-0" style={{ height: `${totalHeight}px` }}>
               <GanttGrid rowCount={visibleMilestones.length} />
               <DependencySvg />
 

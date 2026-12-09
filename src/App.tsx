@@ -88,14 +88,18 @@ export const App: React.FC = () => {
       return <ProjectHubScreen />;
     }
     return (
-      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      <div
+        className={`${
+          workspaceView === 'gantt' ? 'h-screen overflow-hidden' : 'min-h-screen'
+        } flex flex-col bg-slate-50 text-slate-900`}
+      >
         <TopNavBar
           onOpenAddModal={() => openAddModal()}
           onOpenProjectSettings={() => setIsProjectSettingsOpen(true)}
         />
         <SimulationBanner />
 
-        <main className="flex-1 max-w-[1800px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5">
+        <main className="flex-1 min-h-0 max-w-[1800px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5">
           <KpiDashboard />
           {workspaceView === 'kanban' ? (
             <KanbanBoard onOpenAddModal={openAddModal} />

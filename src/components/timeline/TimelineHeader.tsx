@@ -49,7 +49,7 @@ export const TimelineHeader: React.FC = () => {
 
 
   return (
-    <div className="bg-slate-50/90 border-b border-slate-200 sticky top-0 z-20 select-none">
+    <div className="bg-slate-50/90 border-b border-slate-200 shrink-0 z-20 select-none">
       {/* View Switcher, Search & Toolbar */}
       <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70">
         <div className="flex flex-wrap items-center gap-3">
@@ -175,7 +175,7 @@ export const TimelineDateHeader: React.FC = () => {
   });
 
   return (
-    <div className="sticky top-0 z-10 bg-slate-50/95 border-b border-slate-200 select-none" style={{ width: `${totalDays * dayWidth}px` }}>
+    <div className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 select-none" style={{ width: `${totalDays * dayWidth}px` }}>
       <div className="relative">
       {/* Weeks Top Row */}
       <div className="h-[24px] border-b border-slate-200/70 relative">

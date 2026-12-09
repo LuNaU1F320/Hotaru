@@ -35,7 +35,7 @@ export const SimulationBanner: React.FC = () => {
   const diff = baseLaunch && simLaunch ? diffDays(baseLaunch, simLaunch) : 0;
 
   return (
-    <div className="bg-indigo-950 text-white border-y border-indigo-900 shadow-md">
+    <div className="bg-indigo-950 text-white border-y border-indigo-900 shrink-0 shadow-md">
       <div className="max-w-[1700px] mx-auto px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">

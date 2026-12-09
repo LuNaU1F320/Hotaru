@@ -31,7 +31,7 @@ export const KpiDashboard: React.FC = () => {
   const overallPct = totalSubtasks > 0 ? Math.round((doneSubtasks / totalSubtasks) * 100) : 0;
 
   return (
-    <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+    <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 shrink-0">
       {/* 1. Overall Progress */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-col justify-between">
         <div className="flex items-center justify-between">

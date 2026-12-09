@@ -43,7 +43,7 @@ export const LeftMilestoneRows: React.FC<LeftMilestoneRowsProps> = ({ draggingId
       className="sticky left-0 z-20 w-[270px] sm:w-[310px] shrink-0 bg-white border-r border-slate-200 shadow-[4px_0_12px_-4px_rgba(15,23,42,0.06)] cursor-default"
     >
       {/* Header */}
-      <div className="h-[55px] px-4 border-b border-slate-200 bg-slate-50/90 flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+      <div className="sticky top-0 z-10 h-[55px] px-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
         <span>마일스톤 / 담당자</span>
         <span>진행률</span>
       </div>
