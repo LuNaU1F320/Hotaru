@@ -730,6 +730,22 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
   };
 }
 
+/**
+ * Issues that only serve as references to a task are never imported or used to overwrite one:
+ * an issue attached through linkedGitHubIssues, or one whose hotaru-meta id names a task that already
+ * tracks a different, still-listed issue. A task's own githubIssueNumber always takes precedence.
+ * Keep in sync with isReferenceOnlyGitHubIssue in src/integrations/githubClient.ts.
+ */
+export function isReferenceOnlyGitHubIssue(issueNumber, metaId, milestones, repo, listedIssueNumbers) {
+  if (milestones.some(m => m.githubIssueNumber === issueNumber)) return false;
+  const repoKey = cleanRepo(repo).toLowerCase();
+  return milestones.some(
+    m =>
+      (m.linkedGitHubIssues || []).some(l => l.number === issueNumber && cleanRepo(l.repo || '').toLowerCase() === repoKey) ||
+      Boolean(metaId && m.id === metaId && m.githubIssueNumber && m.githubIssueNumber !== issueNumber && listedIssueNumbers.has(m.githubIssueNumber))
+  );
+}
+
 export async function syncGitHubOnServer(token, repo, currentMilestones, defaultOwner = 'Hotaru', policy = 'latest', pushLocalChanges = true) {
   const cleaned = cleanRepo(repo);
   const headers = {
@@ -747,6 +763,7 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
     throw new Error(issuesRes.error || 'GitHub 이슈 조회 실패');
   }
   const issues = issuesRes.data.filter(i => !i.pull_request);
+  const listedIssueNumbers = new Set(issues.map(i => i.number));
   const working = JSON.parse(JSON.stringify(currentMilestones));
   const today = getTodayStr();
   const matched = new Set();
@@ -763,6 +780,7 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
       if (m) subtasks.push({ id: `st-gh-${stCount++}`, title: m[2].trim(), done: m[1].toLowerCase() === 'x' });
     }
     const briefing = extractBriefingFromMarkdown(issue.body);
+    if (isReferenceOnlyGitHubIssue(issue.number, meta?.id, working, repo, listedIssueNumbers)) continue;
     const idx = working.findIndex(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
     // Issues created outside Hotaru (no hotaru-meta) are not imported as new milestones.
     if (idx === -1 && !meta) continue;
@@ -890,6 +908,7 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
     throw new Error(issuesRes.error || 'GitHub 이슈 조회 실패');
   }
   const issues = issuesRes.data.filter(i => !i.pull_request);
+  const listedIssueNumbers = new Set(issues.map(i => i.number));
   const today = getTodayStr();
   const pullItems = [];
   const pushItems = [];
@@ -905,6 +924,7 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
       if (m) subtasks.push({ id: `st-gh-${stCount++}`, title: m[2].trim(), done: m[1].toLowerCase() === 'x' });
     }
     const briefing = extractBriefingFromMarkdown(issue.body);
+    if (isReferenceOnlyGitHubIssue(issue.number, meta?.id, currentMilestones, repo, listedIssueNumbers)) continue;
     const existing = currentMilestones.find(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
     // Issues created outside Hotaru (no hotaru-meta) are not imported as new milestones.
     if (!existing && !meta) continue;

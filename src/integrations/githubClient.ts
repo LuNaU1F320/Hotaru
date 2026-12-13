@@ -473,6 +473,36 @@ export async function closeGitHubIssue(
 }
 
 /**
+ * Issues that only serve as references to a task are never imported or used to overwrite one:
+ * an issue attached through linkedGitHubIssues, or one whose hotaru-meta id names a task that already
+ * tracks a different, still-listed issue. A task's own githubIssueNumber always takes precedence.
+ * Keep in sync with isReferenceOnlyGitHubIssue in server/hotaru-core.mjs.
+ */
+export function isReferenceOnlyGitHubIssue(
+  issueNumber: number,
+  metaId: string | undefined,
+  milestones: Milestone[],
+  repo: string,
+  listedIssueNumbers: Set<number>
+): boolean {
+  if (milestones.some(m => m.githubIssueNumber === issueNumber)) return false;
+  const repoKey = cleanGitHubRepo(repo).toLowerCase();
+  return milestones.some(
+    m =>
+      (m.linkedGitHubIssues || []).some(
+        l => l.number === issueNumber && cleanGitHubRepo(l.repo || '').toLowerCase() === repoKey
+      ) ||
+      Boolean(
+        metaId &&
+          m.id === metaId &&
+          m.githubIssueNumber &&
+          m.githubIssueNumber !== issueNumber &&
+          listedIssueNumbers.has(m.githubIssueNumber)
+      )
+  );
+}
+
+/**
  * Bidirectional App <-> GitHub synchronization using hotaru-meta, 3-way merge, and hash echo prevention
  */
 export async function syncGitHubBidirectional(
@@ -502,12 +532,14 @@ export async function syncGitHubBidirectional(
   let conflictsCount = 0;
 
   const matchedIds = new Set<string>();
+  const listedIssueNumbers = new Set(issues.map(i => i.number));
 
   for (const issue of issues) {
     const meta = parseHotaruMeta(issue.body);
     const parsedSubtasks = parseSubtasksFromBody(issue.body);
     const parsedBriefing = extractBriefingFromMarkdown(issue.body);
 
+    if (isReferenceOnlyGitHubIssue(issue.number, meta?.id, working, repo, listedIssueNumbers)) continue;
     const existingIdx = working.findIndex(
       m =>
         m.githubIssueNumber === issue.number ||
@@ -726,12 +758,14 @@ export async function previewGitHubSync(
   const pullItems: GitHubSyncPreviewItem[] = [];
   const pushItems: GitHubSyncPreviewItem[] = [];
   const matchedIds = new Set<string>();
+  const listedIssueNumbers = new Set(issues.map(i => i.number));
   let unchangedCount = 0;
 
   for (const issue of issues) {
     const meta = parseHotaruMeta(issue.body);
     const parsedSubtasks = parseSubtasksFromBody(issue.body);
     const parsedBriefing = extractBriefingFromMarkdown(issue.body);
+    if (isReferenceOnlyGitHubIssue(issue.number, meta?.id, currentMilestones, repo, listedIssueNumbers)) continue;
     const existing = currentMilestones.find(
       m =>
         m.githubIssueNumber === issue.number ||

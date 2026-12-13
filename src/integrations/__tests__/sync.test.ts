@@ -626,4 +626,66 @@ describe('linked GitHub issues', () => {
     expect(removals).toHaveLength(1);
     expect(removals[0].url).toMatch(/\/issues\/12\/labels\/blocker$/);
   });
+
+  it('연결 이슈는 가져오기 제외', async () => {
+    // @ts-expect-error Node ESM bridge core without .d.ts
+    const core: any = await import('../../../server/hotaru-core.mjs');
+    const issue = (number: number, metaId: string, subtaskTitle: string) => ({
+      id: 400 + number,
+      number,
+      title: `이슈 ${number}`,
+      state: 'open',
+      html_url: `https://github.com/org/repo/issues/${number}`,
+      body: `- [x] ${subtaskTitle}\n\n${serializeHotaruMeta(baseMilestone({ id: metaId, title: `이슈 ${number}` }))}`,
+      created_at: '2026-11-20T00:00:00Z',
+      updated_at: '2026-11-20T00:00:00Z',
+      closed_at: null,
+      labels: []
+    });
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      requests.push(`${(init?.method || 'GET').toUpperCase()} ${url}`);
+      if (url.includes('/issues?')) {
+        return new Response(JSON.stringify([
+          issue(116, 'A10d', '다른 이슈의 서브태스크'),
+          issue(114, 'A10d', 'ERD 초안 작성'),
+          issue(72, 'M13', '흡수된 작업'),
+          issue(80, 'M80', '새 작업')
+        ]), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    const owner = baseMilestone({
+      id: 'A10',
+      title: '이슈 71',
+      githubIssueNumber: 71,
+      linkedGitHubIssues: [{ repo: 'ORG/Repo', number: 72, url: 'u', title: '이슈 72', state: 'open', linkedAt: 'now' }]
+    });
+    const duplicate = baseMilestone({
+      id: 'A10d',
+      title: '이슈 114',
+      githubIssueNumber: 114,
+      subtasks: [{ id: 'st-gh-1', title: 'ERD 초안 작성', done: true }]
+    });
+    duplicate.githubSyncedHash = computeMilestoneSyncHash(duplicate);
+    duplicate.baseSnapshot = createBaseSnapshot(duplicate);
+    const local = [owner, duplicate];
+
+    const appPreview = await previewGitHubSync('ghp_test', 'https://github.com/org/repo', local, '김철수', 'latest');
+    const serverPreview = await core.previewGitHubOnServer('ghp_test', 'org/repo', local, '김철수', 'latest');
+    for (const preview of [appPreview, serverPreview]) {
+      expect(preview.pullItems.map((item: { id: string }) => item.id)).toEqual(['M80']);
+    }
+
+    const appSync = await syncGitHubBidirectional('ghp_test', 'org/repo', local, '김철수', 'latest', false);
+    const serverSync = await core.syncGitHubOnServer('ghp_test', 'org/repo', local, '김철수', 'latest', false);
+    for (const result of [appSync, serverSync]) {
+      expect(result.mergedMilestones.map((m: Milestone) => m.id)).toEqual(['A10', 'A10d', 'M80']);
+      const a10d = result.mergedMilestones.find((m: Milestone) => m.id === 'A10d');
+      expect(a10d.githubIssueNumber).toBe(114);
+      expect(a10d.subtasks.map((s: { title: string }) => s.title)).not.toContain('다른 이슈의 서브태스크');
+    }
+    expect(requests.some(r => r.startsWith('POST ') || r.startsWith('PATCH '))).toBe(false);
+  });
 });
