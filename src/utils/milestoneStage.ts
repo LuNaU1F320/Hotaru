@@ -28,7 +28,7 @@ export function getStageLabel(stage: MilestoneStage): string {
 /**
  * Stage shown on the board. An explicit stage wins; otherwise it is derived:
  * all subtasks done → done, already started → in_progress, else todo.
- * Keep in sync with deriveStage in server/horizon-core.mjs.
+ * Keep in sync with deriveStage in server/hotaru-core.mjs.
  */
 export function getMilestoneStage(m: Milestone, today: string = getTodayStr()): MilestoneStage {
   if (isMilestoneStage(m.stage)) return m.stage;

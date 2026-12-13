@@ -2,7 +2,8 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import { ydoc } from './ydoc';
 
-const ROOM_NAME = 'hotaru-v2';
+// v3: field-level milestone storage (server/milestone-ydoc.mjs). Also names the IndexedDB cache.
+const ROOM_NAME = 'hotaru-v3';
 const DEFAULT_SERVER_URL = 'ws://localhost:38124';
 const STORAGE_KEY_SYNC_URL = 'hotaru_sync_url';
 const STORAGE_KEY_SYNC_TOKEN = 'hotaru_sync_api_token';

@@ -38,7 +38,7 @@ vi.mock('../../services/planDocs', async importOriginal => ({
 }));
 
 const { useMilestoneStore } = await import('../useMilestoneStore');
-const { yMilestonesMap } = await import('../../crdt/ydoc');
+const { yMilestonesMap, readYMilestones } = await import('../../crdt/ydoc');
 const { groupByStage } = await import('../../utils/milestoneStage');
 
 /** Shape of a .gantt / saved project written by v1.0.2, including legacy and integration fields. */
@@ -112,7 +112,7 @@ describe('v1.0.2 data compatibility', () => {
 
     const state = useMilestoneStore.getState();
     expect(state.milestones).toEqual(legacyProject.milestones);
-    expect(Array.from(yMilestonesMap.values()).sort((a, b) => a.id.localeCompare(b.id))).toEqual(legacyProject.milestones);
+    expect(readYMilestones().sort((a, b) => a.id.localeCompare(b.id))).toEqual(legacyProject.milestones);
     const saved = JSON.parse(storage.get('hotaru_saved_projects_v2')!)[0];
     expect(saved.milestones).toEqual(legacyProject.milestones);
   });

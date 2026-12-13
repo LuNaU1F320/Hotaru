@@ -2,7 +2,7 @@
 
 /**
  * Hotaru Tailscale Real-Time Collaboration & MCP Host Server
- * - WebSocket CRDT Sync (y-websocket + file persistence in .horizon-sync-data/)
+ * - WebSocket CRDT Sync (y-websocket + file persistence in .hotaru-sync-data/)
  * - REST API (/api/health, /api/milestones, /api/briefing, /api/sync/*)
  * - Streamable HTTP MCP (/mcp) for remote/Tailscale AI agents
  */
@@ -17,13 +17,16 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   addDays,
+  cleanRepo,
   assertValidPhase,
   assertValidStage,
   computeMilestoneSyncHash,
   createBaseSnapshot,
+  fetchLinkedGitHubIssueOnServer,
   findCyclePath,
   GANTT_ORDER_STEP,
   generateProjectBriefingMarkdown,
+  parseGitHubIssueRef,
   planGanttMove,
   previewGitHubOnServer,
   previewNotionOnServer,
@@ -35,21 +38,25 @@ import {
   pushSelectedToNotionOnServer,
   sortByGanttOrder,
   syncGitHubOnServer
-} from './horizon-core.mjs';
-import { registerHorizonMcpTools } from '../mcp/mcp-tools.mjs';
+} from './hotaru-core.mjs';
+import { registerHotaruMcpTools } from '../mcp/mcp-tools.mjs';
+import { readMilestones, writeMilestones } from './milestone-ydoc.mjs';
 
 const { Y, WebSocket, wsUtils } = syncRuntimeDeps;
 const WebSocketServer = WebSocket.WebSocketServer || WebSocket.Server;
 
 function resolveDefaultDataDir() {
-  if (process.env.HORIZON_DATA_DIR) {
-    return path.resolve(process.cwd(), process.env.HORIZON_DATA_DIR);
+  const envDataDir = process.env.HOTARU_DATA_DIR || process.env.HORIZON_DATA_DIR;
+  if (envDataDir) {
+    return path.resolve(process.cwd(), envDataDir);
   }
   const isDevWorkspace =
     fs.existsSync(path.join(process.cwd(), 'package.json')) &&
     fs.existsSync(path.join(process.cwd(), 'server', 'sync-server.js'));
   if (isDevWorkspace) {
-    return path.resolve(process.cwd(), '.horizon-sync-data');
+    const devDataDir = path.resolve(process.cwd(), '.hotaru-sync-data');
+    const legacyDevDataDir = path.resolve(process.cwd(), '.horizon-sync-data');
+    return !fs.existsSync(devDataDir) && fs.existsSync(legacyDevDataDir) ? legacyDevDataDir : devDataDir;
   }
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   return path.join(localAppData, 'Hotaru', 'sync-data');
@@ -59,7 +66,10 @@ const PORT = Number(process.env.PORT || 38124);
 // Default to loopback only. Exposing to the network (Tailscale/LAN) requires HOST=0.0.0.0 (or a specific IP),
 // and in that case an API token is always enforced.
 const HOST = process.env.HOST || '127.0.0.1';
-const ROOM_NAME = process.env.HORIZON_ROOM || 'hotaru-v2';
+// v3 stores each milestone field separately (server/milestone-ydoc.mjs). Builds that wrote whole
+// milestones use hotaru-v2, so they cannot overwrite v3 data; v2 data is migrated once (see bindState).
+const ROOM_NAME = process.env.HOTARU_ROOM || process.env.HORIZON_ROOM || 'hotaru-v3';
+const LEGACY_ROOM_NAME = 'hotaru-v2';
 const DATA_DIR = resolveDefaultDataDir();
 const SECRETS_FILE = path.join(DATA_DIR, 'secrets.local.json');
 const TOKEN_FILE = path.join(DATA_DIR, 'sync-api-token.txt');
@@ -112,8 +122,7 @@ function persistYDoc(docName, ydoc) {
   try {
     const update = Y.encodeStateAsUpdate(ydoc);
     fs.writeFileSync(getDocBinPath(docName), Buffer.from(update));
-    const yMap = ydoc.getMap('milestones');
-    const milestones = sortMilestones(Array.from(yMap.values()));
+    const milestones = sortMilestones(readMilestones(Y, ydoc.getMap('milestones')));
     fs.writeFileSync(
       getSnapshotPath(docName),
       JSON.stringify({ room: docName, updatedAt: new Date().toISOString(), milestones }, null, 2)
@@ -135,6 +144,9 @@ wsUtils.setPersistence({
         console.error('[Hotaru Sync] Failed loading persisted bin:', err.message);
       }
     }
+    if (docName === ROOM_NAME && !fs.existsSync(binPath) && migrateLegacyRoom(ydoc)) {
+      persistYDoc(docName, ydoc);
+    }
     let timer = null;
     ydoc.on('update', () => {
       if (timer) clearTimeout(timer);
@@ -146,6 +158,34 @@ wsUtils.setPersistence({
   }
 });
 
+/**
+ * Copies a hotaru-v2 room (whole milestone values) into a new field-level room. The v2 file is kept.
+ * Returns whether anything was migrated.
+ */
+function migrateLegacyRoom(ydoc) {
+  const legacyBinPath = getDocBinPath(LEGACY_ROOM_NAME);
+  if (!fs.existsSync(legacyBinPath)) return false;
+  const legacyDoc = new Y.Doc();
+  try {
+    const buf = fs.readFileSync(legacyBinPath);
+    if (buf.length > 0) Y.applyUpdate(legacyDoc, new Uint8Array(buf));
+    const milestones = readMilestones(Y, legacyDoc.getMap('milestones'));
+    const legacyPlanDocs = legacyDoc.getMap('planDocs');
+    ydoc.transact(() => {
+      writeMilestones(Y, ydoc.getMap('milestones'), milestones);
+      const planDocs = ydoc.getMap('planDocs');
+      legacyPlanDocs.forEach((value, key) => planDocs.set(key, value));
+    });
+    console.log(`[Hotaru Sync] Migrated ${milestones.length} milestones from ${LEGACY_ROOM_NAME} to ${ROOM_NAME}`);
+    return true;
+  } catch (err) {
+    console.error('[Hotaru Sync] Failed migrating legacy room:', err.message);
+    return false;
+  } finally {
+    legacyDoc.destroy();
+  }
+}
+
 function sortMilestones(arr) {
   return sortByGanttOrder(arr);
 }
@@ -156,21 +196,18 @@ function getLiveDoc(room = ROOM_NAME) {
 
 function getMilestones(room = ROOM_NAME) {
   const doc = getLiveDoc(room);
-  const yMap = doc.getMap('milestones');
-  return sortMilestones(Array.from(yMap.values()));
+  return sortMilestones(readMilestones(Y, doc.getMap('milestones')));
 }
 
 function replaceMilestonesInDoc(milestones, room = ROOM_NAME) {
   const doc = getLiveDoc(room);
   const yMap = doc.getMap('milestones');
+  // Only fields that differ from the shared state are written, so concurrent edits elsewhere survive.
   doc.transact(() => {
-    yMap.clear();
-    for (const m of milestones) {
-      yMap.set(m.id, m);
-    }
+    writeMilestones(Y, yMap, milestones);
   });
   persistYDoc(room, doc);
-  return sortMilestones(Array.from(yMap.values()));
+  return sortMilestones(readMilestones(Y, yMap));
 }
 
 // --- Local Secrets / Integration Config Bridge ---
@@ -526,6 +563,69 @@ const backend = {
     return target;
   },
 
+  async manageGitHubIssueLinks({ milestoneId, action, issue }) {
+    const cfg = loadIntegrationSecrets();
+    const findTarget = () => {
+      const milestones = getMilestones();
+      const idx = milestones.findIndex(m => m.id === milestoneId);
+      if (idx === -1) throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다.`);
+      return { milestones, idx, target: milestones[idx] };
+    };
+    const sameIssue = (ref) => (i) => i.number === ref.number && i.repo.toLowerCase() === ref.repo.toLowerCase();
+
+    const save = (linkedGitHubIssues) => {
+      // Re-read so a GitHub request in flight does not overwrite edits made meanwhile.
+      const { milestones, idx, target } = findTarget();
+      const next = { ...target, linkedGitHubIssues, updatedAt: new Date().toISOString() };
+      milestones[idx] = next;
+      replaceMilestonesInDoc(milestones);
+      return next;
+    };
+
+    if (action === 'refresh') {
+      const linked = findTarget().target.linkedGitHubIssues || [];
+      const results = await Promise.allSettled(
+        linked.map(i => fetchLinkedGitHubIssueOnServer(cfg.github.token, i.repo, i.number))
+      );
+      const fresh = new Map();
+      for (const r of results) {
+        if (r.status === 'fulfilled') fresh.set(`${r.value.repo.toLowerCase()}#${r.value.number}`, r.value);
+      }
+      const current = findTarget().target.linkedGitHubIssues || [];
+      return save(current.map(i => {
+        const next = fresh.get(`${i.repo.toLowerCase()}#${i.number}`);
+        return next ? { ...i, title: next.title, state: next.state, url: next.url, refreshedAt: next.refreshedAt } : i;
+      }));
+    }
+
+    const ref = parseGitHubIssueRef(issue, cfg.github.repo);
+    if (!ref) {
+      throw new Error('issue에는 이슈 번호(#12), owner/repo#12 또는 이슈 URL이 필요합니다. 번호만 쓰려면 GitHub 저장소가 설정되어 있어야 합니다.');
+    }
+
+    if (action === 'unlink') {
+      const current = findTarget().target.linkedGitHubIssues || [];
+      if (!current.some(sameIssue(ref))) throw new Error(`${ref.repo}#${ref.number}은 연결되어 있지 않습니다.`);
+      return save(current.filter(i => !sameIssue(ref)(i)));
+    }
+
+    if (action !== 'link') throw new Error(`지원하지 않는 action입니다: ${action}`);
+    const before = findTarget().target;
+    if (before.githubIssueNumber === ref.number && cleanRepo(cfg.github.repo || '').toLowerCase() === ref.repo.toLowerCase()) {
+      throw new Error(`#${ref.number}은 이미 이 태스크와 동기화 중인 대표 이슈입니다.`);
+    }
+    if ((before.linkedGitHubIssues || []).some(sameIssue(ref))) {
+      throw new Error(`${ref.repo}#${ref.number}은 이미 연결되어 있습니다.`);
+    }
+    const fetched = await fetchLinkedGitHubIssueOnServer(cfg.github.token, ref.repo, ref.number);
+    const current = findTarget().target.linkedGitHubIssues || [];
+    if (current.some(sameIssue(ref))) throw new Error(`${ref.repo}#${ref.number}은 이미 연결되어 있습니다.`);
+    return save([
+      ...current,
+      { ...fetched, linkedBy: cfg.currentUserName || undefined, linkedAt: new Date().toISOString() }
+    ]);
+  },
+
   async syncGitHub({ mode = 'bidirectional', selectedIds, policy = 'latest', pushLocalChanges = true } = {}) {
     const cfg = loadIntegrationSecrets();
     if (!cfg.github.token || !cfg.github.repo) {
@@ -689,7 +789,7 @@ async function handleMcpRequest(req, res) {
       if (transport.sessionId) mcpTransports.delete(transport.sessionId);
     };
     const mcpServer = new McpServer({ name: 'hotaru-mcp', version: '1.0.0' });
-    registerHorizonMcpTools(mcpServer, backend);
+    registerHotaruMcpTools(mcpServer, backend);
     await mcpServer.connect(transport);
     await transport.handleRequest(req, res, body);
     return;
@@ -810,6 +910,12 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/blockers' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const updated = await backend.manageBlocker(body);
+      return sendJson(res, 200, { milestone: updated });
+    }
+
+    if (pathname === '/api/github-issue-links' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const updated = await backend.manageGitHubIssueLinks(body);
       return sendJson(res, 200, { milestone: updated });
     }
 

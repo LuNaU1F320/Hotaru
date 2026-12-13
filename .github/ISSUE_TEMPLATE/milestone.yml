@@ -4,7 +4,6 @@ title: "[Milestone] "
 labels:
   - milestone
   - task
-  - horizon:on-track
 body:
   - type: markdown
     attributes:

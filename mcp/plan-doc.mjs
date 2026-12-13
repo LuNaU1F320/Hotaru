@@ -43,7 +43,7 @@ export function buildPlanDocLinkFromFile({ repoRoot, relativePath, shareBody = f
   if (normalizedPath.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('path에 빈 경로, "." 또는 ".."를 사용할 수 없습니다.');
   if (path.isAbsolute(normalizedPath) || /^[A-Za-z]:/.test(normalizedPath)) throw new Error('path는 저장소 기준 상대 경로여야 합니다.');
   if (!repoRoot) {
-    throw new Error('repoRoot(저장소 절대 경로)가 필요합니다. 인자로 넘기거나 HORIZON_REPO_ROOT 환경변수를 설정하세요.');
+    throw new Error('repoRoot(저장소 절대 경로)가 필요합니다. 인자로 넘기거나 HOTARU_REPO_ROOT 환경변수를 설정하세요.');
   }
   if (!path.isAbsolute(repoRoot)) throw new Error('repoRoot는 절대 경로여야 합니다.');
 

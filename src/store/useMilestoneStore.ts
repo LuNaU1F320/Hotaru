@@ -32,7 +32,13 @@ import {
 } from '../services/ganttFile';
 import { planBoardMove } from '../utils/milestoneStage';
 import { planGanttMove, sortByGanttOrder } from '../utils/ganttOrder';
-import { pushMilestoneToGitHub, closeGitHubIssue } from '../integrations/githubClient';
+import {
+  pushMilestoneToGitHub,
+  closeGitHubIssue,
+  cleanGitHubRepo,
+  fetchLinkedGitHubIssue,
+  parseGitHubIssueRef
+} from '../integrations/githubClient';
 import { syncFromNotion, pushMilestoneToNotion } from '../integrations/notionClient';
 import {
   previewGitHubChanges,
@@ -46,7 +52,7 @@ import {
 } from '../integrations/syncOrchestrator';
 import { universalFetch } from '../integrations/httpClient';
 import { computeMilestoneSyncHash, createBaseSnapshot } from '../integrations/briefingFormatter';
-import { ydoc, yMilestonesMap, yPlanDocsMap } from '../crdt/ydoc';
+import { ydoc, yMilestonesMap, yPlanDocsMap, readYMilestones, writeYMilestones } from '../crdt/ydoc';
 import {
   PlanMarkdownFile,
   buildPlanRefresh,
@@ -242,6 +248,9 @@ interface MilestoneStoreState {
   pushAllToNotion: () => Promise<{ success: boolean; message: string }>;
   pushToGitHub: (milestoneId: string) => Promise<{ success: boolean; message: string }>;
   pushToNotion: (milestoneId: string) => Promise<{ success: boolean; message: string }>;
+  linkGitHubIssue: (milestoneId: string, issueRef: string) => Promise<{ success: boolean; message: string }>;
+  unlinkGitHubIssue: (milestoneId: string, repo: string, issueNumber: number) => void;
+  refreshLinkedGitHubIssues: (milestoneId: string) => Promise<{ success: boolean; message: string }>;
 
   // Plan markdown reference (repository file)
   linkPlanDocs: (milestoneId: string, relativePaths: string[]) => Promise<{ success: boolean; message: string }>;
@@ -402,10 +411,7 @@ function applyProjectToWorkspace(
   isApplyingGanttFile = true;
   try {
     runLocalYjsTransaction(() => {
-      yMilestonesMap.clear();
-      project.milestones.forEach(m => {
-        yMilestonesMap.set(m.id, m);
-      });
+      writeYMilestones(project.milestones, 'replace');
     });
   } finally {
     isApplyingGanttFile = false;
@@ -458,9 +464,7 @@ function commitMilestones(
   }
 
   runLocalYjsTransaction(() => {
-    newMilestones.forEach(m => {
-      yMilestonesMap.set(m.id, m);
-    });
+    writeYMilestones(newMilestones, 'upsert');
   });
 
   if (currentProject) {
@@ -495,8 +499,7 @@ function syncMilestonesFromIntegration(
   updateBounds = false
 ): void {
   runLocalYjsTransaction(() => {
-    yMilestonesMap.clear();
-    nextMilestones.forEach(m => yMilestonesMap.set(m.id, m));
+    writeYMilestones(nextMilestones, 'replace');
   });
   localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
 
@@ -671,11 +674,11 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       windowListenersBound = true;
 
       // Subscribe to Yjs changes
-      yMilestonesMap.observe(() => {
+      yMilestonesMap.observeDeep(() => {
         const { currentProject, simulationMode } = get();
         if (!currentProject) return;
 
-        const rawArr = Array.from(yMilestonesMap.values());
+        const rawArr = readYMilestones();
         if (rawArr.length > 0) {
           const arr = sortByGanttOrder(rawArr);
 
@@ -879,8 +882,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
     if (partial.milestones) {
       runLocalYjsTransaction(() => {
-        yMilestonesMap.clear();
-        nextMilestones.forEach(m => yMilestonesMap.set(m.id, m));
+        writeYMilestones(nextMilestones, 'replace');
       });
     }
 
@@ -1323,8 +1325,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const newRedo = [milestones, ...redoStack];
 
     runLocalYjsTransaction(() => {
-      yMilestonesMap.clear();
-      prevMilestones.forEach(m => yMilestonesMap.set(m.id, m));
+      writeYMilestones(prevMilestones, 'replace');
     });
 
     const bounds = calculateTimelineRange(prevMilestones, currentProject?.targetLaunchDate);
@@ -1358,8 +1359,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const newUndo = [...undoStack, milestones];
 
     runLocalYjsTransaction(() => {
-      yMilestonesMap.clear();
-      nextMilestones.forEach(m => yMilestonesMap.set(m.id, m));
+      writeYMilestones(nextMilestones, 'replace');
     });
 
     const bounds = calculateTimelineRange(nextMilestones, currentProject?.targetLaunchDate);
@@ -1446,9 +1446,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       });
     } else {
       runLocalYjsTransaction(() => {
-        newMilestones.forEach(item => {
-          yMilestonesMap.set(item.id, item);
-        });
+        writeYMilestones(newMilestones, 'upsert');
       });
 
       const nextState: Partial<MilestoneStoreState> = {
@@ -1506,9 +1504,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     } else {
       runLocalYjsTransaction(() => {
         yMilestonesMap.delete(id);
-        filtered.forEach(m => {
-          yMilestonesMap.set(m.id, m);
-        });
+        writeYMilestones(filtered, 'upsert');
       });
 
       const nextState: Partial<MilestoneStoreState> = {
@@ -1566,9 +1562,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     );
     if (!simulationMode) {
       runLocalYjsTransaction(() => {
-        stampedMilestones.forEach(m => {
-          yMilestonesMap.set(m.id, m);
-        });
+        writeYMilestones(stampedMilestones, 'upsert');
       });
 
       // `milestones` already holds the drag preview, so the undo entry must be the pre-drag state
@@ -1634,9 +1628,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   applySimulation: () => {
     const { milestones, currentProject } = get();
     runLocalYjsTransaction(() => {
-      milestones.forEach(m => {
-        yMilestonesMap.set(m.id, m);
-      });
+      writeYMilestones(milestones, 'upsert');
     });
 
     if (currentProject) {
@@ -2277,6 +2269,84 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     } finally {
       set({ isSyncingExternal: false });
     }
+  },
+
+  linkGitHubIssue: async (milestoneId: string, issueRef: string) => {
+    const { integrationSettings, userProfile } = get();
+    const milestone = get().milestones.find(m => m.id === milestoneId);
+    if (!milestone) return { success: false, message: '마일스톤을 찾을 수 없습니다.' };
+    const ref = parseGitHubIssueRef(issueRef, integrationSettings.github.repo);
+    if (!ref) {
+      return {
+        success: false,
+        message: '이슈 번호(#12), owner/repo#12 또는 이슈 URL을 입력해주세요. 번호만 입력하려면 GitHub 저장소 설정이 필요합니다.'
+      };
+    }
+    const syncedRepo = cleanGitHubRepo(integrationSettings.github.repo || '').toLowerCase();
+    if (milestone.githubIssueNumber === ref.number && syncedRepo === ref.repo.toLowerCase()) {
+      return { success: false, message: `#${ref.number}은 이미 이 태스크와 동기화 중인 대표 이슈입니다.` };
+    }
+    const isSameIssue = (i: { repo: string; number: number }) =>
+      i.number === ref.number && i.repo.toLowerCase() === ref.repo.toLowerCase();
+    if ((milestone.linkedGitHubIssues || []).some(isSameIssue)) {
+      return { success: false, message: `${ref.repo}#${ref.number}은 이미 연결되어 있습니다.` };
+    }
+
+    try {
+      const issue = await fetchLinkedGitHubIssue(integrationSettings.github.token || '', ref.repo, ref.number);
+      // Read again after the request: the milestone may have changed while it was in flight.
+      const latest = get().milestones.find(m => m.id === milestoneId);
+      if (!latest) return { success: false, message: '마일스톤을 찾을 수 없습니다.' };
+      if ((latest.linkedGitHubIssues || []).some(isSameIssue)) {
+        return { success: false, message: `${ref.repo}#${ref.number}은 이미 연결되어 있습니다.` };
+      }
+      get().updateMilestone(milestoneId, {
+        linkedGitHubIssues: [
+          ...(latest.linkedGitHubIssues || []),
+          { ...issue, linkedBy: userProfile?.nickname, linkedAt: new Date().toISOString() }
+        ]
+      });
+      return { success: true, message: `${issue.repo}#${issue.number} 이슈를 연결했습니다.` };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'GitHub 이슈 조회에 실패했습니다.' };
+    }
+  },
+
+  unlinkGitHubIssue: (milestoneId: string, repo: string, issueNumber: number) => {
+    const milestone = get().milestones.find(m => m.id === milestoneId);
+    if (!milestone?.linkedGitHubIssues) return;
+    get().updateMilestone(milestoneId, {
+      linkedGitHubIssues: milestone.linkedGitHubIssues.filter(
+        i => !(i.number === issueNumber && i.repo.toLowerCase() === repo.toLowerCase())
+      )
+    });
+  },
+
+  refreshLinkedGitHubIssues: async (milestoneId: string) => {
+    const { integrationSettings } = get();
+    const milestone = get().milestones.find(m => m.id === milestoneId);
+    const linked = milestone?.linkedGitHubIssues || [];
+    if (linked.length === 0) return { success: true, message: '연결된 이슈가 없습니다.' };
+
+    const results = await Promise.allSettled(
+      linked.map(i => fetchLinkedGitHubIssue(integrationSettings.github.token || '', i.repo, i.number))
+    );
+    const fresh = new Map<string, Awaited<ReturnType<typeof fetchLinkedGitHubIssue>>>();
+    results.forEach(r => {
+      if (r.status === 'fulfilled') fresh.set(`${r.value.repo.toLowerCase()}#${r.value.number}`, r.value);
+    });
+    const latest = get().milestones.find(m => m.id === milestoneId);
+    if (!latest) return { success: false, message: '마일스톤을 찾을 수 없습니다.' };
+    get().updateMilestone(milestoneId, {
+      linkedGitHubIssues: (latest.linkedGitHubIssues || []).map(i => {
+        const next = fresh.get(`${i.repo.toLowerCase()}#${i.number}`);
+        return next ? { ...i, title: next.title, state: next.state, url: next.url, refreshedAt: next.refreshedAt } : i;
+      })
+    });
+    const failed = results.length - fresh.size;
+    return failed > 0
+      ? { success: false, message: `${fresh.size}개 갱신, ${failed}개 조회 실패` }
+      : { success: true, message: `${fresh.size}개 이슈 상태를 갱신했습니다.` };
   },
 
   pushToNotion: async (milestoneId: string) => {

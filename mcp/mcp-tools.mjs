@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage } from '../server/horizon-core.mjs';
+import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage } from '../server/hotaru-core.mjs';
 import { buildPlanDocLinkFromFile, buildPlanDocSnapshot } from './plan-doc.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
@@ -24,11 +24,11 @@ function errResult(message) {
  * Registers the 11 Model-Agnostic MCP Tools and 2 MCP Resources on any McpServer instance.
  * `backend` abstracts either direct in-process Y.Doc access (Streamable HTTP) or HTTP client calls (Stdio).
  */
-export function registerHorizonMcpTools(server, backend) {
+export function registerHotaruMcpTools(server, backend) {
   // Resource 1: Current Briefing
   server.registerResource(
     'current-briefing',
-    'horizon://briefing/current',
+    'hotaru://briefing/current',
     {
       title: 'Current Project Briefing',
       description: '현재 프로젝트의 전체 일정, Critical Path, 블로커 및 우선 작업 요약 브리핑',
@@ -45,7 +45,7 @@ export function registerHorizonMcpTools(server, backend) {
   // Resource 2: All Milestones
   server.registerResource(
     'all-milestones',
-    'horizon://milestones/all',
+    'hotaru://milestones/all',
     {
       title: 'All Project Milestones',
       description: '프로젝트의 전체 마일스톤 JSON 데이터',
@@ -87,7 +87,14 @@ export function registerHorizonMcpTools(server, backend) {
             `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
             ...(m.subtasks || []).map(s => `- [${s.done ? 'x' : ' '}] (${s.id}) ${s.title}`),
             `\n## ⚠️ 블로커 (${(m.blockers || []).filter(b => !b.resolved).length} 미해결)`,
-            ...(m.blockers || []).map(b => `- [${b.resolved ? '해결' : b.tag}] (${b.id}) ${b.category}: ${b.message} (@${b.mention})`)
+            ...(m.blockers || []).map(b => `- [${b.resolved ? '해결' : b.tag}] (${b.id}) ${b.category}: ${b.message} (@${b.mention})`),
+            m.githubIssueUrl ? `\n## 🔗 GitHub\n- 대표 이슈(동기화): #${m.githubIssueNumber} ${m.githubIssueUrl}` : '',
+            ...((m.linkedGitHubIssues || []).length > 0
+              ? [
+                  `\n## 🔗 연결된 GitHub 이슈 (${m.linkedGitHubIssues.length})`,
+                  ...m.linkedGitHubIssues.map(i => `- [${i.state}] ${i.repo}#${i.number} ${i.title} (${i.url})`)
+                ]
+              : [])
           ].filter(Boolean).join('\n');
           return okResult(md);
         }
@@ -299,7 +306,7 @@ export function registerHorizonMcpTools(server, backend) {
         milestoneId: z.string().describe('대상 마일스톤 ID (예: "M1")'),
         action: z.enum(['add', 'remove']).optional().default('add'),
         path: z.string().describe('저장소 기준 상대 경로, 슬래시 사용 (예: "docs/plan.md")'),
-        repoRoot: z.string().optional().describe('저장소 루트 절대 경로. 생략 시 HORIZON_REPO_ROOT 환경변수 사용'),
+        repoRoot: z.string().optional().describe('저장소 루트 절대 경로. 생략 시 HOTARU_REPO_ROOT 환경변수 사용'),
         shareBody: z.boolean().optional().default(true).describe('본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷). 기본값 true')
       }
     },
@@ -325,7 +332,7 @@ export function registerHorizonMcpTools(server, backend) {
           next = others;
           label = '해제';
         } else {
-          const root = repoRoot || process.env.HORIZON_REPO_ROOT;
+          const root = repoRoot || process.env.HOTARU_REPO_ROOT || process.env.HORIZON_REPO_ROOT;
           const link = buildPlanDocLinkFromFile({
             repoRoot: root,
             relativePath: normalizedPath,
@@ -397,6 +404,29 @@ export function registerHorizonMcpTools(server, backend) {
       try {
         const updated = await backend.manageBlocker(args);
         return okResult(`[${args.milestoneId}] 블로커 ${args.action} 완료.`, updated.blockers);
+      } catch (err) {
+        return errResult(err.message);
+      }
+    }
+  );
+
+  // 7-1. manage_github_issue_links
+  server.registerTool(
+    'manage_github_issue_links',
+    {
+      title: 'Manage Linked GitHub Issues',
+      description: '이미 있는 GitHub 이슈를 마일스톤에 추가로 연결(link)·해제(unlink)하거나 연결된 이슈의 제목·상태를 새로고침(refresh)합니다. 양방향 동기화 대상인 대표 이슈(githubIssueNumber)와는 별개이며, GitHub 이슈 자체는 수정하지 않습니다.',
+      inputSchema: {
+        milestoneId: z.string(),
+        action: z.enum(['link', 'unlink', 'refresh']),
+        issue: z.string().optional().describe('link/unlink 대상: "12", "#12", "owner/repo#12" 또는 이슈 URL. 번호만 쓰면 설정된 GitHub 저장소 기준')
+      }
+    },
+    async (args) => {
+      try {
+        if (args.action !== 'refresh' && !args.issue) return errResult('link/unlink에는 issue가 필요합니다.');
+        const updated = await backend.manageGitHubIssueLinks(args);
+        return okResult(`[${args.milestoneId}] 연결 이슈 ${args.action} 완료.`, updated.linkedGitHubIssues || []);
       } catch (err) {
         return errResult(err.message);
       }

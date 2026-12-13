@@ -1,7 +1,7 @@
 import { Milestone, MilestoneBaseSnapshot, MilestoneStatus, Subtask } from '../types/milestone';
 import { diffDays, getTodayStr } from '../engine/dateUtils';
 
-export interface HorizonMetaPayload {
+export interface HotaruMetaPayload {
   id: string;
   startDate: string;
   endDate: string;
@@ -13,7 +13,7 @@ export interface HorizonMetaPayload {
   notionPageId?: string;
 }
 
-const META_START = '<!-- horizon-meta';
+const META_START = '<!-- hotaru-meta';
 const META_END = '-->';
 const BRIEFING_HEADER = '### 📝 작업 브리핑';
 
@@ -74,8 +74,8 @@ export function createBaseSnapshot(m: Milestone): MilestoneBaseSnapshot {
   };
 }
 
-export function serializeHorizonMeta(m: Milestone): string {
-  const payload: HorizonMetaPayload = {
+export function serializeHotaruMeta(m: Milestone): string {
+  const payload: HotaruMetaPayload = {
     id: m.id,
     startDate: m.startDate,
     endDate: m.endDate,
@@ -89,15 +89,15 @@ export function serializeHorizonMeta(m: Milestone): string {
   return `${META_START}\n${JSON.stringify(payload, null, 2)}\n${META_END}`;
 }
 
-export function parseHorizonMeta(body: string | null): Partial<HorizonMetaPayload> | null {
+export function parseHotaruMeta(body: string | null): Partial<HotaruMetaPayload> | null {
   if (!body) return null;
-  const regex = /<!--\s*horizon-meta\s*([\s\S]*?)-->/i;
+  const regex = /<!--\s*(?:hotaru|horizon)-meta\s*([\s\S]*?)-->/i;
   const match = body.match(regex);
   if (!match) return null;
   try {
     const parsed = JSON.parse(match[1].trim());
     if (parsed && typeof parsed === 'object') {
-      return parsed as Partial<HorizonMetaPayload>;
+      return parsed as Partial<HotaruMetaPayload>;
     }
   } catch {
     return null;
@@ -107,8 +107,8 @@ export function parseHorizonMeta(body: string | null): Partial<HorizonMetaPayloa
 
 export function extractBriefingFromMarkdown(body: string | null): string {
   if (!body) return '';
-  // Remove horizon-meta block first
-  const withoutMeta = body.replace(/<!--\s*horizon-meta[\s\S]*?-->/gi, '').trim();
+  // Remove the hotaru-meta block (or the legacy horizon-meta block) first
+  const withoutMeta = body.replace(/<!--\s*(?:hotaru|horizon)-meta[\s\S]*?-->/gi, '').trim();
   if (!withoutMeta) return '';
 
   const headerIdx = withoutMeta.indexOf(BRIEFING_HEADER);
@@ -178,7 +178,7 @@ export function formatGitHubIssueBody(
     parts.push(blockerLines.join('\n'));
   }
 
-  parts.push(serializeHorizonMeta(m));
+  parts.push(serializeHotaruMeta(m));
 
   return parts.join('\n\n');
 }

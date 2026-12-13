@@ -9,7 +9,7 @@ import {
 } from '../ganttOrder';
 import { getFilteredMilestones } from '../milestoneFilters';
 // @ts-expect-error Node ESM bridge core without .d.ts
-import { sortByGanttOrder as serverSortByGanttOrder, planGanttMove as serverPlanGanttMove } from '../../../server/horizon-core.mjs';
+import { sortByGanttOrder as serverSortByGanttOrder, planGanttMove as serverPlanGanttMove } from '../../../server/hotaru-core.mjs';
 
 const NOW = '2026-12-04T09:00:00.000Z';
 

@@ -32,9 +32,15 @@ await build({
 
 await build({
   ...commonBuildOptions,
-  entryPoints: [path.join(rootDir, 'mcp', 'horizon-mcp-server.mjs')],
-  outfile: path.join(outServerDir, 'horizon-mcp-server.cjs')
+  entryPoints: [path.join(rootDir, 'mcp', 'hotaru-mcp-server.mjs')],
+  outfile: path.join(outServerDir, 'hotaru-mcp-server.cjs')
 });
+
+// MCP configs written before the Hotaru rename point at this file name; ship a copy so they keep working.
+fs.copyFileSync(
+  path.join(outServerDir, 'hotaru-mcp-server.cjs'),
+  path.join(outServerDir, 'horizon-mcp-server.cjs')
+);
 
 if (process.platform === 'win32') {
   const targetTriple = 'x86_64-pc-windows-msvc';

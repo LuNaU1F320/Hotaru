@@ -18,7 +18,8 @@ vi.mock('../../crdt/awareness', () => ({
 }));
 
 const { useMilestoneStore } = await import('../useMilestoneStore');
-const { yMilestonesMap } = await import('../../crdt/ydoc');
+const { yMilestonesMap, readYMilestones } = await import('../../crdt/ydoc');
+const storedMilestone = (id: string) => readYMilestones().find(m => m.id === id);
 
 const ms = (id: string, overrides: Partial<Milestone> = {}): Milestone => ({
   id,
@@ -53,12 +54,12 @@ describe('moveMilestoneOnBoard', () => {
 
     const state = useMilestoneStore.getState();
     expect(state.milestones.find(m => m.id === 'M2')?.stage).toBe('review');
-    expect(yMilestonesMap.get('M2')?.stage).toBe('review');
+    expect(storedMilestone('M2')?.stage).toBe('review');
     expect(state.undoStack).toHaveLength(1);
 
     state.undo();
     expect(useMilestoneStore.getState().milestones.find(m => m.id === 'M2')?.stage).toBeUndefined();
-    expect(yMilestonesMap.get('M2')?.stage).toBeUndefined();
+    expect(storedMilestone('M2')?.stage).toBeUndefined();
   });
 
   it('reorders within a column as a single undo entry even when neighbours are renumbered', () => {
@@ -93,7 +94,7 @@ describe('deleteBlocker', () => {
 
     expect(useMilestoneStore.getState().milestones[0].blockers).toEqual([active]);
     expect(useMilestoneStore.getState().milestones[0].status).toBe('at_risk');
-    expect(yMilestonesMap.get('M1')?.blockers).toEqual([active]);
+    expect(storedMilestone('M1')?.blockers).toEqual([active]);
 
     useMilestoneStore.getState().deleteBlocker('M1', 'b2');
     expect(useMilestoneStore.getState().milestones[0].blockers).toEqual([active]);
@@ -107,11 +108,11 @@ describe('commitDrag', () => {
     const moved = [ms('M1', { startDate: '2999-01-04', endDate: '2999-01-08' })];
     useMilestoneStore.getState().applyDragPreview(moved, {});
     useMilestoneStore.getState().commitDrag('M1', 3, before);
-    expect(yMilestonesMap.get('M1')?.startDate).toBe('2999-01-04');
+    expect(storedMilestone('M1')?.startDate).toBe('2999-01-04');
 
     useMilestoneStore.getState().undo();
     expect(useMilestoneStore.getState().milestones[0].startDate).toBe('2999-01-01');
-    expect(yMilestonesMap.get('M1')?.startDate).toBe('2999-01-01');
+    expect(storedMilestone('M1')?.startDate).toBe('2999-01-01');
   });
 
   it('persists vertical row reorder during drag and undoes in one step', () => {
@@ -126,11 +127,11 @@ describe('commitDrag', () => {
     useMilestoneStore.getState().commitDrag('M3', 0, before);
 
     expect(useMilestoneStore.getState().milestones.map(m => m.id)).toEqual(['M3', 'M1', 'M2']);
-    expect(yMilestonesMap.get('M3')?.ganttOrder).toBe(1000);
+    expect(storedMilestone('M3')?.ganttOrder).toBe(1000);
 
     useMilestoneStore.getState().undo();
     expect(useMilestoneStore.getState().milestones.map(m => m.id)).toEqual(['M1', 'M2', 'M3']);
-    expect(yMilestonesMap.get('M3')?.ganttOrder).toBeUndefined();
+    expect(storedMilestone('M3')?.ganttOrder).toBeUndefined();
   });
 });
 
@@ -141,12 +142,12 @@ describe('moveMilestoneRow', () => {
 
     const state = useMilestoneStore.getState();
     expect(state.milestones.map(m => m.id)).toEqual(['M3', 'M1', 'M2']);
-    expect(yMilestonesMap.get('M3')?.ganttOrder).toBe(1000);
+    expect(storedMilestone('M3')?.ganttOrder).toBe(1000);
     expect(state.undoStack).toHaveLength(1);
 
     state.undo();
     expect(useMilestoneStore.getState().milestones.map(m => m.id)).toEqual(['M1', 'M2', 'M3']);
-    expect(yMilestonesMap.get('M3')?.ganttOrder).toBeUndefined();
+    expect(storedMilestone('M3')?.ganttOrder).toBeUndefined();
   });
 });
 
@@ -159,6 +160,6 @@ describe('updateMilestone (via shared commit helper)', () => {
     expect(state.cascadeInfo.M2).toBeDefined();
     expect(state.milestones.find(m => m.id === 'M2')!.startDate > '2999-01-06').toBe(true);
     expect(state.undoStack).toHaveLength(1);
-    expect(yMilestonesMap.get('M1')?.endDate).toBe('2999-01-10');
+    expect(storedMilestone('M1')?.endDate).toBe('2999-01-10');
   });
 });

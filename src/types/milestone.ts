@@ -63,6 +63,21 @@ export interface PlanDocSnapshot {
   publishedAt: string;
 }
 
+/**
+ * An existing GitHub issue attached to a milestone for reference.
+ * Separate from githubIssueNumber, which is the one issue kept in two-way sync.
+ */
+export interface LinkedGitHubIssue {
+  repo: string; // owner/repo
+  number: number;
+  url: string;
+  title: string;
+  state: 'open' | 'closed';
+  linkedBy?: string;
+  linkedAt: string;
+  refreshedAt?: string;
+}
+
 export interface Milestone {
   id: string;
   title: string;
@@ -91,6 +106,7 @@ export interface Milestone {
   githubIssueNumber?: number;
   githubIssueUrl?: string;
   githubAssignee?: string;
+  linkedGitHubIssues?: LinkedGitHubIssue[];
   notionPageId?: string;
   notionPageUrl?: string;
   externalSyncSource?: 'github' | 'notion' | 'local';

@@ -163,7 +163,7 @@ export const IntegrationsModal: React.FC = () => {
 
   const mcpCommand = bundledMcpInfo?.nodeCommand || 'node';
   const mcpArgsPath =
-    bundledMcpInfo?.mcpScriptPath || '<HOTARU_INSTALL_DIR>/resources/server/horizon-mcp-server.cjs';
+    bundledMcpInfo?.mcpScriptPath || '<HOTARU_INSTALL_DIR>/resources/server/hotaru-mcp-server.cjs';
 
   const mcpSnippet = JSON.stringify(
     {
@@ -179,8 +179,8 @@ export const IntegrationsModal: React.FC = () => {
           command: mcpCommand,
           args: [mcpArgsPath],
           env: {
-            HORIZON_SERVER_URL: httpOrigin || 'http://127.0.0.1:38124',
-            ...(apiToken.trim() ? { HORIZON_API_TOKEN: apiToken.trim() } : {})
+            HOTARU_SERVER_URL: httpOrigin || 'http://127.0.0.1:38124',
+            ...(apiToken.trim() ? { HOTARU_API_TOKEN: apiToken.trim() } : {})
           }
         }
       }

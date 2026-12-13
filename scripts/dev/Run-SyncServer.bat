@@ -18,10 +18,10 @@ echo   Local WebSocket   : ws://127.0.0.1:38124
 echo   Tailscale WS URL  : ws://%TS_IP%:38124
 echo   REST API URL      : http://%TS_IP%:38124/api/health
 echo   MCP HTTP URL      : http://%TS_IP%:38124/mcp
-echo   Room              : hotaru-v2
+echo   Room              : hotaru-v3
 echo.
 echo   Auth              : set SYNC_API_TOKEN, or a token is generated
-echo                       in .horizon-sync-data\sync-api-token.txt
+echo                       in .hotaru-sync-data\sync-api-token.txt
 echo.
 echo   Press Ctrl+C to stop the sync server.
 echo ========================================================

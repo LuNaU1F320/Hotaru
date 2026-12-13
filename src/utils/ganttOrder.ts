@@ -9,7 +9,7 @@ function idNumber(m: Milestone): number {
 
 /**
  * Sorts milestones for Gantt display: explicitly ordered rows first (ascending),
- * then unranked rows in milestone ID order. Keep in sync with sortByGanttOrder in server/horizon-core.mjs.
+ * then unranked rows in milestone ID order. Keep in sync with sortByGanttOrder in server/hotaru-core.mjs.
  */
 export function sortByGanttOrder(list: Milestone[]): Milestone[] {
   return [...list].sort((a, b) => {

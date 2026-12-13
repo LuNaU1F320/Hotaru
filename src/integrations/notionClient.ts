@@ -62,7 +62,10 @@ export interface NotionIncomingCandidate {
   subtasks?: Subtask[];
 }
 
-const HORIZON_SYNC_MARKER = '[Horizon Sync]';
+const HOTARU_SYNC_MARKER = '[Hotaru Sync]';
+// Blocks written before the Hotaru rename still count as the managed sync block.
+const LEGACY_SYNC_MARKER = '[Horizon Sync]';
+const isSyncMarkerText = (text: string): boolean => text.includes(HOTARU_SYNC_MARKER) || text.includes(LEGACY_SYNC_MARKER);
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -168,7 +171,7 @@ export function resolveNotionSchemaFromProperties(
     } else if (prop.type === 'rich_text') {
       if (lower.includes('담당') || lower.includes('owner') || lower.includes('assignee')) {
         mapping.ownerRichTextProp = key;
-      } else if (lower === 'id' || lower.includes('마일스톤') || lower.includes('horizon')) {
+      } else if (lower === 'id' || lower.includes('마일스톤') || lower.includes('hotaru') || lower.includes('horizon')) {
         mapping.milestoneIdProp = key;
       }
     } else if (prop.type === 'url') {
@@ -310,7 +313,7 @@ export async function fetchBlockChildren(
 /**
  * Extract briefing & to_do subtasks from Notion page blocks without touching user content
  */
-export async function readHorizonSyncContentFromPage(
+export async function readHotaruSyncContentFromPage(
   token: string,
   pageId: string
 ): Promise<{ briefing: string; subtasks: Subtask[] }> {
@@ -326,7 +329,7 @@ export async function readHorizonSyncContentFromPage(
         : b.type === 'callout'
           ? getPlainText(b.callout?.rich_text)
           : '';
-    return text.includes(HORIZON_SYNC_MARKER);
+    return isSyncMarkerText(text);
   });
 
   const targetBlocks =
@@ -346,7 +349,7 @@ export async function readHorizonSyncContentFromPage(
       }
     } else if (block.type === 'callout' && block.callout) {
       const txt = getPlainText(block.callout.rich_text);
-      if (txt && !txt.includes(HORIZON_SYNC_MARKER)) {
+      if (txt && !isSyncMarkerText(txt)) {
         briefing = txt.replace(/^브리핑:\s*/i, '').trim();
       }
     }
@@ -691,7 +694,7 @@ export async function previewNotionChanges(
     let subtasks: Subtask[] | undefined;
 
     if (shouldFetchBlocks) {
-      const blockContent = await readHorizonSyncContentFromPage(token, page.id);
+      const blockContent = await readHotaruSyncContentFromPage(token, page.id);
       if (blockContent.briefing) briefing = blockContent.briefing;
       if (blockContent.subtasks.length > 0) subtasks = blockContent.subtasks;
     }
@@ -707,7 +710,7 @@ export async function previewNotionChanges(
   return validateNotionIncomingChanges(candidates, currentMilestones, policy);
 }
 
-function buildHorizonToggleBlock(milestone: Milestone) {
+function buildHotaruToggleBlock(milestone: Milestone) {
   const children: any[] = [];
 
   if (milestone.briefing && milestone.briefing.trim()) {
@@ -766,7 +769,7 @@ function buildHorizonToggleBlock(milestone: Milestone) {
         {
           type: 'text',
           text: {
-            content: `${HORIZON_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}`
+            content: `${HOTARU_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}`
           }
         }
       ],
@@ -776,9 +779,9 @@ function buildHorizonToggleBlock(milestone: Milestone) {
 }
 
 /**
- * Replace only the [Horizon Sync] toggle/callout block on a Notion page so user notes stay intact
+ * Replace only the [Hotaru Sync] toggle/callout block on a Notion page so user notes stay intact
  */
-export async function syncNotionHorizonBlocks(
+export async function syncNotionHotaruBlocks(
   token: string,
   pageId: string,
   milestone: Milestone
@@ -793,7 +796,7 @@ export async function syncNotionHorizonBlocks(
         : block.type === 'callout'
           ? getPlainText(block.callout?.rich_text)
           : '';
-    if (text.includes(HORIZON_SYNC_MARKER)) {
+    if (isSyncMarkerText(text)) {
       await notionQueue.enqueue(() =>
         universalFetch(`https://api.notion.com/v1/blocks/${block.id}`, {
           method: 'DELETE',
@@ -803,7 +806,7 @@ export async function syncNotionHorizonBlocks(
     }
   }
 
-  const newToggle = buildHorizonToggleBlock(milestone);
+  const newToggle = buildHotaruToggleBlock(milestone);
   await notionQueue.enqueue(() =>
     universalFetch(`https://api.notion.com/v1/blocks/${pageId}/children`, {
       method: 'PATCH',
@@ -935,7 +938,7 @@ export async function pushMilestoneToNotion(
     lastEditedTime = res.data.last_edited_time;
   }
 
-  await syncNotionHorizonBlocks(token, pageId, milestone);
+  await syncNotionHotaruBlocks(token, pageId, milestone);
 
   return {
     pageId,

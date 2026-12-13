@@ -31,7 +31,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
         ...process.env,
         PORT: port,
         HOST: '127.0.0.1',
-        HORIZON_DATA_DIR: tmpDataDir
+        HOTARU_DATA_DIR: tmpDataDir
       },
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -53,18 +53,18 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     // 1. Stdio MCP Client
     const stdioTransport = new StdioClientTransport({
       command: process.execPath,
-      args: ['mcp/horizon-mcp-server.mjs'],
+      args: ['mcp/hotaru-mcp-server.mjs'],
       cwd: process.cwd(),
       env: {
         ...process.env,
-        HORIZON_SERVER_URL: `http://127.0.0.1:${port}`
+        HOTARU_SERVER_URL: `http://127.0.0.1:${port}`
       }
     });
     const stdioClient = new Client({ name: 'vitest-stdio', version: '1.0.0' });
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(11);
+    expect(tools.tools).toHaveLength(12);
 
     await stdioClient.callTool({
       name: 'create_milestone',
@@ -86,7 +86,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     expect(linkedMilestones.milestones.find((m: any) => m.id === 'M1').planDocs[0]).toMatchObject({ path: 'plan.md', shareBody: true });
     await new Promise(resolve => setTimeout(resolve, 500));
     const doc = new Y.Doc();
-    Y.applyUpdate(doc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v2.bin')));
+    Y.applyUpdate(doc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));
     expect(doc.getMap<any>('planDocs').get('M1|plan.md')?.body).toBe('# 계획\n- [x] 완료\n');
     doc.destroy();
     await stdioClient.callTool({
@@ -219,6 +219,26 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     const afterDeltaRest = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
     expect(afterDeltaRest.milestones.map((m: any) => m.id)).toEqual(['M3', 'M1', 'M2']);
 
+    // Linked GitHub issues: paths that need no GitHub request
+    const unlinkMissing: any = await stdioClient.callTool({
+      name: 'manage_github_issue_links',
+      arguments: { milestoneId: 'M1', action: 'unlink', issue: 'example-org/example-repo#7' }
+    });
+    expect(unlinkMissing.isError).toBe(true);
+    expect(unlinkMissing.content[0].text).toContain('연결되어 있지 않습니다');
+
+    const linkWithoutIssue: any = await stdioClient.callTool({
+      name: 'manage_github_issue_links',
+      arguments: { milestoneId: 'M1', action: 'link' }
+    });
+    expect(linkWithoutIssue.isError).toBe(true);
+
+    const refreshEmpty: any = await stdioClient.callTool({
+      name: 'manage_github_issue_links',
+      arguments: { milestoneId: 'M1', action: 'refresh' }
+    });
+    expect(refreshEmpty.isError).toBeFalsy();
+
     await stdioClient.close();
 
     // 2. Streamable HTTP MCP Client (/mcp)
@@ -229,7 +249,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(11);
+    expect(httpTools.tools).toHaveLength(12);
 
     const reorderFull: any = await httpClient.callTool({
       name: 'reorder_milestones',
@@ -259,10 +279,10 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     });
     expect(unlinked.isError).toBeFalsy();
     const afterUnlink = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
-    expect(afterUnlink.milestones.find((m: any) => m.id === 'M1').planDocs).toEqual([]);
+    expect(afterUnlink.milestones.find((m: any) => m.id === 'M1').planDocs ?? []).toEqual([]);
     await new Promise(resolve => setTimeout(resolve, 500));
     const afterDoc = new Y.Doc();
-    Y.applyUpdate(afterDoc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v2.bin')));
+    Y.applyUpdate(afterDoc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));
     expect(afterDoc.getMap('planDocs').has('M1|plan.md')).toBe(false);
     afterDoc.destroy();
 
@@ -270,10 +290,56 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
   }, 20000);
 });
 
+describe('Sync server room migration', () => {
+  it('moves a hotaru-v2 room into the field-level hotaru-v3 room on first start', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotaru-migrate-'));
+    const legacy = new Y.Doc();
+    legacy.getMap('milestones').set('M1', {
+      id: 'M1', title: '이전 데이터', owner: 'PM', status: 'on_track', startDate: '2026-11-01', endDate: '2026-11-05',
+      isDiamond: false, predecessors: [], subtasks: [{ id: 't1', title: '작업', done: true }], blockers: []
+    });
+    legacy.getMap('planDocs').set('M1|plan.md', { path: 'plan.md', body: '# 계획' });
+    fs.writeFileSync(path.join(dataDir, 'hotaru-v2.bin'), Buffer.from(Y.encodeStateAsUpdate(legacy)));
+    legacy.destroy();
+
+    const port = String(15600 + Math.floor(Math.random() * 1000));
+    const proc = spawn(process.execPath, ['server/sync-server.js'], {
+      cwd: process.cwd(),
+      env: { ...process.env, PORT: port, HOST: '127.0.0.1', HOTARU_DATA_DIR: dataDir },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Sync server startup timeout')), 10000);
+        proc.stdout?.on('data', (chunk) => {
+          if (chunk.toString().includes('listening on')) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      const res = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+      expect(res.milestones).toHaveLength(1);
+      expect(res.milestones[0]).toMatchObject({ id: 'M1', title: '이전 데이터', subtasks: [{ id: 't1', done: true }] });
+
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const migrated = new Y.Doc();
+      Y.applyUpdate(migrated, fs.readFileSync(path.join(dataDir, 'hotaru-v3.bin')));
+      expect(migrated.getMap('milestones').get('M1')).toBeInstanceOf(Y.Map);
+      expect(migrated.getMap<any>('planDocs').get('M1|plan.md')?.body).toBe('# 계획');
+      migrated.destroy();
+      expect(fs.existsSync(path.join(dataDir, 'hotaru-v2.bin'))).toBe(true);
+    } finally {
+      proc.kill();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 20000);
+});
+
 describe('Server-side GitHub & Notion Bridge Helpers', () => {
   it('syncGitHubOnServer creates issues for unlinked milestones and pushAllToNotionOnServer resolves inline child_database', async () => {
     // @ts-expect-error Node ESM bridge core without .d.ts
-    const core: any = await import('../../../server/horizon-core.mjs');
+    const core: any = await import('../../../server/hotaru-core.mjs');
     const origFetch = globalThis.fetch;
     const calls: Array<{ url: string; method: string; body?: any }> = [];
 

@@ -1,6 +1,6 @@
 /**
  * Hotaru Shared Core Engine (Node ESM)
- * Used by server/sync-server.js and mcp/horizon-mcp-server.mjs so Node runtime
+ * Used by server/sync-server.js and mcp/hotaru-mcp-server.mjs so Node runtime
  * never depends on a TypeScript build step.
  */
 
@@ -257,7 +257,7 @@ export function createBaseSnapshot(m) {
   };
 }
 
-export function serializeHorizonMeta(m) {
+export function serializeHotaruMeta(m) {
   const payload = {
     id: m.id,
     startDate: m.startDate,
@@ -269,12 +269,12 @@ export function serializeHorizonMeta(m) {
     ...(m.updatedAt ? { updatedAt: m.updatedAt } : {}),
     ...(m.notionPageId ? { notionPageId: m.notionPageId } : {})
   };
-  return `<!-- horizon-meta\n${JSON.stringify(payload, null, 2)}\n-->`;
+  return `<!-- hotaru-meta\n${JSON.stringify(payload, null, 2)}\n-->`;
 }
 
-export function parseHorizonMeta(body) {
+export function parseHotaruMeta(body) {
   if (!body) return null;
-  const match = body.match(/<!--\s*horizon-meta\s*([\s\S]*?)-->/i);
+  const match = body.match(/<!--\s*(?:hotaru|horizon)-meta\s*([\s\S]*?)-->/i);
   if (!match) return null;
   try {
     const parsed = JSON.parse(match[1].trim());
@@ -286,7 +286,7 @@ export function parseHorizonMeta(body) {
 
 export function extractBriefingFromMarkdown(body) {
   if (!body) return '';
-  const withoutMeta = body.replace(/<!--\s*horizon-meta[\s\S]*?-->/gi, '').trim();
+  const withoutMeta = body.replace(/<!--\s*(?:hotaru|horizon)-meta[\s\S]*?-->/gi, '').trim();
   if (!withoutMeta) return '';
   const header = '### 📝 작업 브리핑';
   const idx = withoutMeta.indexOf(header);
@@ -339,7 +339,7 @@ export function formatGitHubIssueBody(m, allMilestones = [], resolvedAssignee) {
       ].join('\n')
     );
   }
-  parts.push(serializeHorizonMeta(m));
+  parts.push(serializeHotaruMeta(m));
   return parts.join('\n\n');
 }
 
@@ -524,7 +524,7 @@ class NodeNotionQueue {
 
 const nodeNotionQueue = new NodeNotionQueue(350, 3);
 
-function cleanRepo(repo) {
+export function cleanRepo(repo) {
   const stripped = String(repo || '')
     .trim()
     .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '')
@@ -534,27 +534,85 @@ function cleanRepo(repo) {
   return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : stripped;
 }
 
-function buildIssueLabels(milestone) {
-  const labels = [
-    'milestone',
-    milestone.isDiamond ? 'release' : 'task',
-    `horizon:${String(milestone.status || 'on_track').replace('_', '-')}`
-  ];
-  const hasActiveBlocker = (milestone.blockers || []).some(
-    b => !b.resolved && b.tag === '블로커 발생'
-  );
-  if (hasActiveBlocker) labels.push('blocker');
+/**
+ * Accepts "12", "#12", "owner/repo#12" or an issue URL. A bare number uses defaultRepo.
+ * Keep in sync with parseGitHubIssueRef in src/integrations/githubClient.ts.
+ */
+export function parseGitHubIssueRef(input, defaultRepo) {
+  const text = String(input ?? '').trim();
+  const urlMatch = text.match(/github\.com\/([^/\s]+)\/([^/\s]+)\/(?:issues|pull)\/(\d+)/i);
+  if (urlMatch) {
+    return { repo: `${urlMatch[1]}/${urlMatch[2].replace(/\.git$/i, '')}`, number: Number(urlMatch[3]) };
+  }
+  const refMatch = text.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+  if (refMatch) return { repo: refMatch[1], number: Number(refMatch[2]) };
+  const numberMatch = text.match(/^#?(\d+)$/);
+  const repo = cleanRepo(defaultRepo || '');
+  if (numberMatch && repo.includes('/')) return { repo, number: Number(numberMatch[1]) };
+  return null;
+}
+
+/** Reads one issue for linking; pull requests are refused. */
+export async function fetchLinkedGitHubIssueOnServer(token, repo, issueNumber) {
+  const cleaned = cleanRepo(repo);
+  const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues/${issueNumber}`, {
+    headers: {
+      Accept: 'application/vnd.github.v3+json',
+      'User-Agent': 'Hotaru',
+      ...(token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {})
+    }
+  });
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    if (res.status === 404) throw new Error(`${cleaned}#${issueNumber} 이슈를 찾을 수 없거나 접근 권한이 없습니다.`);
+    throw new Error(res.error || `GitHub 이슈 조회 실패 (HTTP ${res.status})`);
+  }
+  if (res.data.pull_request) {
+    throw new Error(`${cleaned}#${issueNumber}은 Pull Request입니다. 이슈만 연결할 수 있습니다.`);
+  }
+  return {
+    repo: cleaned,
+    number: res.data.number,
+    url: res.data.html_url,
+    title: res.data.title,
+    state: res.data.state === 'closed' ? 'closed' : 'open',
+    refreshedAt: new Date().toISOString()
+  };
+}
+
+const BLOCKER_LABEL = 'blocker';
+
+function hasActiveBlocker(milestone) {
+  return (milestone.blockers || []).some(b => !b.resolved && b.tag === '블로커 발생');
+}
+
+/** Labels attached only when Hotaru creates an issue; status lives in the hotaru-meta block. */
+function buildNewIssueLabels(milestone) {
+  const labels = ['milestone', milestone.isDiamond ? 'release' : 'task'];
+  if (hasActiveBlocker(milestone)) labels.push(BLOCKER_LABEL);
   return labels;
+}
+
+/**
+ * Updates leave the issue's other labels alone: only the blocker label is added or removed.
+ * Best effort, so a label failure does not fail the issue update itself.
+ */
+async function syncBlockerLabelOnServer(cleaned, headers, issueNumber, milestone, currentLabels = []) {
+  const wantsLabel = hasActiveBlocker(milestone);
+  const hasLabel = (currentLabels || []).some(l => String(l?.name || '').toLowerCase() === BLOCKER_LABEL);
+  if (wantsLabel === hasLabel) return;
+  const labelsUrl = `https://api.github.com/repos/${cleaned}/issues/${issueNumber}/labels`;
+  try {
+    await (wantsLabel
+      ? nodeFetchJson(labelsUrl, { method: 'POST', headers, body: JSON.stringify({ labels: [BLOCKER_LABEL] }) })
+      : nodeFetchJson(`${labelsUrl}/${BLOCKER_LABEL}`, { method: 'DELETE', headers }));
+  } catch {}
 }
 
 function deriveGitHubIssueState(milestone) {
   const subtasks = milestone.subtasks || [];
   const hasSubtasks = subtasks.length > 0;
   const allDone = hasSubtasks && subtasks.every(s => s.done);
-  const hasActiveBlocker = (milestone.blockers || []).some(
-    b => !b.resolved && b.tag === '블로커 발생'
-  );
-  if (allDone && milestone.status === 'on_track' && !hasActiveBlocker) {
+  if (allDone && milestone.status === 'on_track' && !hasActiveBlocker(milestone)) {
     return 'closed';
   }
   return 'open';
@@ -626,7 +684,6 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
     resolvedAssignee = resolveGitHubAssigneeOnServer(milestone, repoAssignees, authUser?.login);
   }
   const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignee);
-  const labels = buildIssueLabels(milestone);
   const state = deriveGitHubIssueState(milestone);
   const assigneesPayload = resolvedAssignee ? { assignees: [resolvedAssignee] } : {};
 
@@ -634,9 +691,10 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
     const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues/${milestone.githubIssueNumber}`, {
       method: 'PATCH',
       headers,
-      body: JSON.stringify({ title: milestone.title, body, labels, state, ...assigneesPayload })
+      body: JSON.stringify({ title: milestone.title, body, state, ...assigneesPayload })
     });
     if (res.ok) {
+      await syncBlockerLabelOnServer(cleaned, headers, res.data.number, milestone, res.data.labels);
       return {
         issueNumber: res.data.number,
         issueUrl: res.data.html_url,
@@ -653,7 +711,7 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
   const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ title: milestone.title, body, labels, ...assigneesPayload })
+    body: JSON.stringify({ title: milestone.title, body, labels: buildNewIssueLabels(milestone), ...assigneesPayload })
   });
   if (!res.ok) throw new Error(res.error || 'GitHub 이슈 생성 실패');
   if (state === 'closed' && res.data?.number) {
@@ -697,7 +755,7 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
   let pushedCount = 0;
 
   for (const issue of issues) {
-    const meta = parseHorizonMeta(issue.body);
+    const meta = parseHotaruMeta(issue.body);
     const subtasks = [];
     let stCount = 1;
     for (const line of String(issue.body || '').split('\n')) {
@@ -706,7 +764,7 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
     }
     const briefing = extractBriefingFromMarkdown(issue.body);
     const idx = working.findIndex(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
-    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    // Issues created outside Hotaru (no hotaru-meta) are not imported as new milestones.
     if (idx === -1 && !meta) continue;
     const isClosed = issue.state === 'closed';
     const labels = (issue.labels || []).map(l => l.name.toLowerCase());
@@ -839,7 +897,7 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
   let unchangedCount = 0;
 
   for (const issue of issues) {
-    const meta = parseHorizonMeta(issue.body);
+    const meta = parseHotaruMeta(issue.body);
     const subtasks = [];
     let stCount = 1;
     for (const line of String(issue.body || '').split('\n')) {
@@ -848,7 +906,7 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
     }
     const briefing = extractBriefingFromMarkdown(issue.body);
     const existing = currentMilestones.find(m => m.githubIssueNumber === issue.number || (meta?.id && m.id === meta.id && !matched.has(m.id)));
-    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    // Issues created outside Hotaru (no hotaru-meta) are not imported as new milestones.
     if (!existing && !meta) continue;
     const isClosed = issue.state === 'closed';
     const labels = (issue.labels || []).map(l => l.name.toLowerCase());
@@ -1015,7 +1073,10 @@ export function formatNotionDbId(raw) {
   return withoutQuery;
 }
 
-const HORIZON_SYNC_MARKER = '[Horizon Sync]';
+const HOTARU_SYNC_MARKER = '[Hotaru Sync]';
+// Blocks written before the Hotaru rename still count as the managed sync block.
+const LEGACY_SYNC_MARKER = '[Horizon Sync]';
+const isSyncMarkerText = (text) => text.includes(HOTARU_SYNC_MARKER) || text.includes(LEGACY_SYNC_MARKER);
 
 function getNotionHeaders(token) {
   return {
@@ -1058,7 +1119,7 @@ function resolveNotionSchemaFromProperties(properties = {}) {
     } else if (prop.type === 'people' && !mapping.peopleProp) mapping.peopleProp = key;
     else if (prop.type === 'rich_text') {
       if (lower.includes('담당') || lower.includes('owner') || lower.includes('assignee')) mapping.ownerRichTextProp = key;
-      else if (lower === 'id' || lower.includes('마일스톤') || lower.includes('horizon')) mapping.milestoneIdProp = key;
+      else if (lower === 'id' || lower.includes('마일스톤') || lower.includes('hotaru') || lower.includes('horizon')) mapping.milestoneIdProp = key;
     } else if (prop.type === 'url') {
       if (lower.includes('github') || lower.includes('이슈') || lower.includes('issue')) mapping.githubUrlProp = key;
     }
@@ -1112,7 +1173,7 @@ function mapStatusToNotionOption(status, allowedOptions = []) {
   return null;
 }
 
-function buildHorizonToggleBlock(milestone) {
+function buildHotaruToggleBlock(milestone) {
   const children = [];
   if (milestone.briefing && milestone.briefing.trim()) {
     children.push({
@@ -1158,14 +1219,14 @@ function buildHorizonToggleBlock(milestone) {
     toggle: {
       rich_text: [{
         type: 'text',
-        text: { content: `${HORIZON_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}` }
+        text: { content: `${HOTARU_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}` }
       }],
       children
     }
   };
 }
 
-async function syncNotionHorizonBlocksOnServer(token, pageId, milestone) {
+async function syncNotionHotaruBlocksOnServer(token, pageId, milestone) {
   const headers = getNotionHeaders(token);
   const existingBlocks = await fetchBlockChildrenOnServer(token, pageId);
   for (const block of existingBlocks) {
@@ -1174,13 +1235,13 @@ async function syncNotionHorizonBlocksOnServer(token, pageId, milestone) {
       : block.type === 'callout'
         ? getPlainText(block.callout?.rich_text)
         : '';
-    if (text.includes(HORIZON_SYNC_MARKER)) {
+    if (isSyncMarkerText(text)) {
       await nodeNotionQueue.enqueue(() =>
         nodeFetchJson(`https://api.notion.com/v1/blocks/${block.id}`, { method: 'DELETE', headers })
       );
     }
   }
-  const newToggle = buildHorizonToggleBlock(milestone);
+  const newToggle = buildHotaruToggleBlock(milestone);
   await nodeNotionQueue.enqueue(() =>
     nodeFetchJson(`https://api.notion.com/v1/blocks/${pageId}/children`, {
       method: 'PATCH',
@@ -1190,7 +1251,7 @@ async function syncNotionHorizonBlocksOnServer(token, pageId, milestone) {
   );
 }
 
-async function readHorizonSyncContentFromPageOnServer(token, pageId) {
+async function readHotaruSyncContentFromPageOnServer(token, pageId) {
   const topBlocks = await fetchBlockChildrenOnServer(token, pageId);
   const subtasks = [];
   let briefing = '';
@@ -1201,7 +1262,7 @@ async function readHorizonSyncContentFromPageOnServer(token, pageId) {
       : b.type === 'callout'
         ? getPlainText(b.callout?.rich_text)
         : '';
-    return text.includes(HORIZON_SYNC_MARKER);
+    return isSyncMarkerText(text);
   });
   const targetBlocks = markerBlock && markerBlock.has_children
     ? await fetchBlockChildrenOnServer(token, markerBlock.id)
@@ -1212,7 +1273,7 @@ async function readHorizonSyncContentFromPageOnServer(token, pageId) {
       if (title) subtasks.push({ id: `st-n-${count++}`, title, done: Boolean(block.to_do.checked) });
     } else if (block.type === 'callout' && block.callout) {
       const txt = getPlainText(block.callout.rich_text);
-      if (txt && !txt.includes(HORIZON_SYNC_MARKER)) briefing = txt.replace(/^브리핑:\s*/i, '').trim();
+      if (txt && !isSyncMarkerText(txt)) briefing = txt.replace(/^브리핑:\s*/i, '').trim();
     }
   }
   return { briefing, subtasks };
@@ -1278,7 +1339,7 @@ export async function previewNotionOnServer(token, rawDbId, currentMilestones, d
     let briefing;
     let subtasks;
     if (shouldFetchBlocks) {
-      const blockContent = await readHorizonSyncContentFromPageOnServer(token, page.id);
+      const blockContent = await readHotaruSyncContentFromPageOnServer(token, page.id);
       if (blockContent.briefing) briefing = blockContent.briefing;
       if (blockContent.subtasks.length > 0) subtasks = blockContent.subtasks;
     }
@@ -1471,7 +1532,7 @@ export async function pushMilestoneToNotionOnServer(token, rawDbId, milestone, c
       );
   if (!res.ok) throw new Error(res.error || 'Notion 페이지 쓰기 실패');
 
-  await syncNotionHorizonBlocksOnServer(token, res.data.id, milestone);
+  await syncNotionHotaruBlocksOnServer(token, res.data.id, milestone);
 
   return {
     pageId: res.data.id,

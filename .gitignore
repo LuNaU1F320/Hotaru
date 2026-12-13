@@ -11,6 +11,7 @@ dist-electron/
 coverage/
 
 # Sync server persistence, local secrets & personal data
+.hotaru-sync-data/
 .horizon-sync-data/
 secrets.local.json
 *.bin

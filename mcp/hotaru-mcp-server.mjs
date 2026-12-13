@@ -8,10 +8,10 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { registerHorizonMcpTools } from './mcp-tools.mjs';
+import { registerHotaruMcpTools } from './mcp-tools.mjs';
 
-const SERVER_URL = (process.env.HORIZON_SERVER_URL || 'http://127.0.0.1:38124').replace(/\/$/, '');
-const API_TOKEN = process.env.HORIZON_API_TOKEN || process.env.SYNC_API_TOKEN || '';
+const SERVER_URL = (process.env.HOTARU_SERVER_URL || process.env.HORIZON_SERVER_URL || 'http://127.0.0.1:38124').replace(/\/$/, '');
+const API_TOKEN = process.env.HOTARU_API_TOKEN || process.env.HORIZON_API_TOKEN || process.env.SYNC_API_TOKEN || '';
 
 async function bridgeRequest(endpoint, method = 'GET', body) {
   const headers = {
@@ -72,6 +72,10 @@ const remoteBackend = {
     const data = await bridgeRequest('/api/blockers', 'POST', args);
     return data.milestone;
   },
+  async manageGitHubIssueLinks(args) {
+    const data = await bridgeRequest('/api/github-issue-links', 'POST', args);
+    return data.milestone;
+  },
   async syncGitHub(opts) {
     return bridgeRequest('/api/sync/github', 'POST', opts);
   },
@@ -88,7 +92,7 @@ const server = new McpServer({
   version: '1.0.0'
 });
 
-registerHorizonMcpTools(server, remoteBackend);
+registerHotaruMcpTools(server, remoteBackend);
 
 async function main() {
   const transport = new StdioServerTransport();

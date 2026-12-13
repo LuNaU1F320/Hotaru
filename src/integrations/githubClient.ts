@@ -4,7 +4,8 @@ import {
   MilestoneStatus,
   SyncConflictPolicy,
   GitHubSyncPreviewItem,
-  GitHubSyncPreviewResult
+  GitHubSyncPreviewResult,
+  LinkedGitHubIssue
 } from '../types/milestone';
 import { universalFetch } from './httpClient';
 import { getTodayStr, addDays } from '../engine/dateUtils';
@@ -13,7 +14,7 @@ import {
   createBaseSnapshot,
   extractBriefingFromMarkdown,
   formatGitHubIssueBody,
-  parseHorizonMeta
+  parseHotaruMeta
 } from './briefingFormatter';
 import { mergeFieldsThreeWay } from './threeWayMerge';
 
@@ -210,6 +211,62 @@ export async function fetchGitHubIssues(
 }
 
 /**
+ * Accepts "12", "#12", "owner/repo#12" or an issue URL. A bare number uses defaultRepo.
+ */
+export function parseGitHubIssueRef(
+  input: string,
+  defaultRepo: string
+): { repo: string; number: number } | null {
+  const text = input.trim();
+  const urlMatch = text.match(/github\.com\/([^/\s]+)\/([^/\s]+)\/(?:issues|pull)\/(\d+)/i);
+  if (urlMatch) {
+    return { repo: `${urlMatch[1]}/${urlMatch[2].replace(/\.git$/i, '')}`, number: Number(urlMatch[3]) };
+  }
+  const refMatch = text.match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+  if (refMatch) {
+    return { repo: refMatch[1], number: Number(refMatch[2]) };
+  }
+  const numberMatch = text.match(/^#?(\d+)$/);
+  const repo = cleanGitHubRepo(defaultRepo || '');
+  if (numberMatch && repo.includes('/')) {
+    return { repo, number: Number(numberMatch[1]) };
+  }
+  return null;
+}
+
+/**
+ * Reads one issue for linking. Pull requests are refused: only issues can be linked.
+ */
+export async function fetchLinkedGitHubIssue(
+  token: string,
+  repo: string,
+  issueNumber: number
+): Promise<Omit<LinkedGitHubIssue, 'linkedAt' | 'linkedBy'>> {
+  const cleanRepo = cleanGitHubRepo(repo);
+  const res = await universalFetch<GitHubIssue & { pull_request?: unknown }>(
+    `https://api.github.com/repos/${cleanRepo}/issues/${issueNumber}`,
+    { headers: buildGitHubHeaders(token) }
+  );
+  if (!res.ok || !res.data) {
+    if (res.status === 404) {
+      throw new Error(`${cleanRepo}#${issueNumber} 이슈를 찾을 수 없거나 접근 권한이 없습니다.`);
+    }
+    throw new Error(formatGitHubHttpError(res.status, res.error, cleanRepo, Boolean(token.trim())));
+  }
+  if (res.data.pull_request) {
+    throw new Error(`${cleanRepo}#${issueNumber}은 Pull Request입니다. 이슈만 연결할 수 있습니다.`);
+  }
+  return {
+    repo: cleanRepo,
+    number: res.data.number,
+    url: res.data.html_url,
+    title: res.data.title,
+    state: res.data.state === 'closed' ? 'closed' : 'open',
+    refreshedAt: new Date().toISOString()
+  };
+}
+
+/**
  * Convert markdown checklists into Subtasks
  */
 export function parseSubtasksFromBody(body: string | null): Subtask[] {
@@ -232,28 +289,45 @@ export function parseSubtasksFromBody(body: string | null): Subtask[] {
   return subtasks;
 }
 
-function buildIssueLabels(milestone: Milestone): string[] {
-  const labels = [
-    'milestone',
-    milestone.isDiamond ? 'release' : 'task',
-    `horizon:${milestone.status.replace('_', '-')}`
-  ];
-  const hasActiveBlocker = milestone.blockers.some(
-    b => !b.resolved && b.tag === '블로커 발생'
-  );
-  if (hasActiveBlocker) {
-    labels.push('blocker');
+const BLOCKER_LABEL = 'blocker';
+
+function hasActiveBlocker(milestone: Milestone): boolean {
+  return milestone.blockers.some(b => !b.resolved && b.tag === '블로커 발생');
+}
+
+/** Labels attached only when Hotaru creates an issue; status lives in the hotaru-meta block. */
+function buildNewIssueLabels(milestone: Milestone): string[] {
+  const labels = ['milestone', milestone.isDiamond ? 'release' : 'task'];
+  if (hasActiveBlocker(milestone)) {
+    labels.push(BLOCKER_LABEL);
   }
   return labels;
+}
+
+/**
+ * Updates leave the issue's other labels alone: only the blocker label is added or removed.
+ * Best effort, so a label failure does not fail the issue update itself.
+ */
+async function syncBlockerLabel(
+  cleanRepo: string,
+  headers: Record<string, string>,
+  issueNumber: number,
+  milestone: Milestone,
+  currentLabels: Array<{ name: string }> = []
+): Promise<void> {
+  const wantsLabel = hasActiveBlocker(milestone);
+  const hasLabel = currentLabels.some(l => l.name.toLowerCase() === BLOCKER_LABEL);
+  if (wantsLabel === hasLabel) return;
+  const labelsUrl = `https://api.github.com/repos/${cleanRepo}/issues/${issueNumber}/labels`;
+  await (wantsLabel
+    ? universalFetch(labelsUrl, { method: 'POST', headers, body: JSON.stringify({ labels: [BLOCKER_LABEL] }) })
+    : universalFetch(`${labelsUrl}/${BLOCKER_LABEL}`, { method: 'DELETE', headers }));
 }
 
 function deriveGitHubIssueState(milestone: Milestone): 'open' | 'closed' {
   const hasSubtasks = milestone.subtasks.length > 0;
   const allDone = hasSubtasks && milestone.subtasks.every(s => s.done);
-  const hasActiveBlocker = milestone.blockers.some(
-    b => !b.resolved && b.tag === '블로커 발생'
-  );
-  if (allDone && milestone.status === 'on_track' && !hasActiveBlocker) {
+  if (allDone && milestone.status === 'on_track' && !hasActiveBlocker(milestone)) {
     return 'closed';
   }
   return 'open';
@@ -306,7 +380,6 @@ export async function pushMilestoneToGitHub(
     resolvedAssignee = resolveGitHubAssigneeLogin(milestone, repoAssignees, authUser?.login);
   }
   const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignee);
-  const labels = buildIssueLabels(milestone);
   const state = deriveGitHubIssueState(milestone);
   const assigneesPayload = resolvedAssignee ? { assignees: [resolvedAssignee] } : {};
 
@@ -319,7 +392,6 @@ export async function pushMilestoneToGitHub(
         body: JSON.stringify({
           title: milestone.title,
           body,
-          labels,
           state,
           ...assigneesPayload
         })
@@ -327,6 +399,7 @@ export async function pushMilestoneToGitHub(
     );
 
     if (res.ok) {
+      await syncBlockerLabel(cleanRepo, headers, res.data.number, milestone, res.data.labels);
       return {
         issueNumber: res.data.number,
         issueUrl: res.data.html_url,
@@ -349,7 +422,7 @@ export async function pushMilestoneToGitHub(
       body: JSON.stringify({
         title: milestone.title,
         body,
-        labels,
+        labels: buildNewIssueLabels(milestone),
         ...assigneesPayload
       })
     }
@@ -400,7 +473,7 @@ export async function closeGitHubIssue(
 }
 
 /**
- * Bidirectional App <-> GitHub synchronization using horizon-meta, 3-way merge, and hash echo prevention
+ * Bidirectional App <-> GitHub synchronization using hotaru-meta, 3-way merge, and hash echo prevention
  */
 export async function syncGitHubBidirectional(
   token: string,
@@ -431,7 +504,7 @@ export async function syncGitHubBidirectional(
   const matchedIds = new Set<string>();
 
   for (const issue of issues) {
-    const meta = parseHorizonMeta(issue.body);
+    const meta = parseHotaruMeta(issue.body);
     const parsedSubtasks = parseSubtasksFromBody(issue.body);
     const parsedBriefing = extractBriefingFromMarkdown(issue.body);
 
@@ -440,7 +513,7 @@ export async function syncGitHubBidirectional(
         m.githubIssueNumber === issue.number ||
         (meta?.id && m.id === meta.id && !matchedIds.has(m.id))
     );
-    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    // Issues created outside Hotaru (no hotaru-meta) are not imported as new milestones.
     if (existingIdx === -1 && !meta) continue;
 
     const isClosed = issue.state === 'closed';
@@ -656,7 +729,7 @@ export async function previewGitHubSync(
   let unchangedCount = 0;
 
   for (const issue of issues) {
-    const meta = parseHorizonMeta(issue.body);
+    const meta = parseHotaruMeta(issue.body);
     const parsedSubtasks = parseSubtasksFromBody(issue.body);
     const parsedBriefing = extractBriefingFromMarkdown(issue.body);
     const existing = currentMilestones.find(
@@ -664,7 +737,7 @@ export async function previewGitHubSync(
         m.githubIssueNumber === issue.number ||
         (meta?.id && m.id === meta.id && !matchedIds.has(m.id))
     );
-    // Issues created outside Hotaru (no horizon-meta) are not imported as new milestones.
+    // Issues created outside Hotaru (no hotaru-meta) are not imported as new milestones.
     if (!existing && !meta) continue;
 
     const isClosed = issue.state === 'closed';

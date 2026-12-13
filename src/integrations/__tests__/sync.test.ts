@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  serializeHorizonMeta,
-  parseHorizonMeta,
+  serializeHotaruMeta,
+  parseHotaruMeta,
   computeMilestoneSyncHash,
   createBaseSnapshot,
   formatGitHubIssueBody,
@@ -13,7 +13,7 @@ import {
   NotionRequestQueue,
   resolveNotionSchemaFromProperties,
   validateNotionIncomingChanges,
-  syncNotionHorizonBlocks,
+  syncNotionHotaruBlocks,
   formatNotionDatabaseId,
   testNotionConnection
 } from '../notionClient';
@@ -23,7 +23,10 @@ import {
   cleanGitHubRepo,
   testGitHubConnection,
   previewGitHubSync,
-  resolveGitHubAssigneeLogin
+  resolveGitHubAssigneeLogin,
+  parseGitHubIssueRef,
+  fetchLinkedGitHubIssue,
+  pushMilestoneToGitHub
 } from '../githubClient';
 import { getFilteredMilestones, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { Milestone } from '../../types/milestone';
@@ -48,16 +51,20 @@ const baseMilestone = (overrides: Partial<Milestone> = {}): Milestone => ({
 });
 
 describe('briefingFormatter', () => {
-  it('serializes and parses <!-- horizon-meta --> accurately', () => {
+  it('serializes and parses <!-- hotaru-meta --> accurately', () => {
     const m = baseMilestone({ predecessors: ['M0'], isDiamond: true });
-    const metaBlock = serializeHorizonMeta(m);
-    const parsed = parseHorizonMeta(`본문 내용\n\n${metaBlock}\n\n*Synced from Hotaru*`);
+    const metaBlock = serializeHotaruMeta(m);
+    const parsed = parseHotaruMeta(`본문 내용\n\n${metaBlock}\n\n*Synced from Hotaru*`);
     expect(parsed).not.toBeNull();
     expect(parsed?.id).toBe('M1');
     expect(parsed?.startDate).toBe('2026-11-01');
     expect(parsed?.endDate).toBe('2026-11-05');
     expect(parsed?.isDiamond).toBe(true);
     expect(parsed?.predecessors).toEqual(['M0']);
+
+    const legacyBody = metaBlock.replace('hotaru-meta', 'horizon-meta');
+    expect(metaBlock).toContain('<!-- hotaru-meta');
+    expect(parseHotaruMeta(legacyBody)?.id).toBe('M1');
   });
 
   it('produces identical echo-prevention hash when normalized fields match', () => {
@@ -78,7 +85,7 @@ describe('briefingFormatter', () => {
     const body = formatGitHubIssueBody(m, [m]);
     expect(body).toContain('### 📝 작업 브리핑');
     expect(body).toContain('- [x] ERD 초안 작성');
-    expect(body).toContain('<!-- horizon-meta');
+    expect(body).toContain('<!-- hotaru-meta');
     expect(extractBriefingFromMarkdown(body)).toBe('REST 및 WebSocket 스키마를 확정합니다.');
   });
 
@@ -174,14 +181,14 @@ describe('notionClient validation gate, rate limiter, and block isolation', () =
       '진행 상태': { type: 'status', status: { options: [{ name: '정상' }, { name: '지연' }] } },
       '담당자(텍스트)': { type: 'rich_text' },
       '담당자': { type: 'people' },
-      'Horizon ID': { type: 'rich_text' },
+      'Hotaru ID': { type: 'rich_text' },
       'GitHub Issue': { type: 'url' }
     });
     expect(schema.titleProp).toBe('작업명');
     expect(schema.dateProp).toBe('일정');
     expect(schema.statusProp).toBe('진행 상태');
     expect(schema.ownerRichTextProp).toBe('담당자(텍스트)');
-    expect(schema.milestoneIdProp).toBe('Horizon ID');
+    expect(schema.milestoneIdProp).toBe('Hotaru ID');
     expect(schema.githubUrlProp).toBe('GitHub Issue');
   });
 
@@ -239,7 +246,7 @@ describe('notionClient validation gate, rate limiter, and block isolation', () =
     expect(badItem.validationErrors.length).toBe(2);
   });
 
-  it('preserves user-authored Notion blocks and only replaces [Horizon Sync] block', async () => {
+  it('preserves user-authored Notion blocks and only replaces the legacy [Horizon Sync] block', async () => {
     const fetchCalls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method || 'GET';
@@ -261,7 +268,7 @@ describe('notionClient validation gate, rate limiter, and block isolation', () =
       });
     }));
 
-    await syncNotionHorizonBlocks('ntn_test', 'page-1', baseMilestone());
+    await syncNotionHotaruBlocks('ntn_test', 'page-1', baseMilestone());
 
     const deletes = fetchCalls.filter(c => c.method === 'DELETE');
     expect(deletes).toHaveLength(1);
@@ -336,7 +343,7 @@ describe('githubClient bidirectional sync', () => {
               title: '원격 업데이트된 제목',
               state: 'open',
               html_url: 'https://github.com/org/repo/issues/12',
-              body: `### 📝 작업 브리핑\n원격 브리핑\n\n### ✅ 체크리스트\n- [x] 작업1\n\n${serializeHorizonMeta(
+              body: `### 📝 작업 브리핑\n원격 브리핑\n\n### ✅ 체크리스트\n- [x] 작업1\n\n${serializeHotaruMeta(
                 baseMilestone({ id: 'M1', title: '원격 업데이트된 제목' })
               )}`,
               created_at: '2026-11-01T00:00:00Z',
@@ -403,7 +410,10 @@ describe('githubClient bidirectional sync', () => {
     const postReq = requests.find(r => r.method === 'POST' && r.url.endsWith('/issues'));
     expect(postReq).toBeDefined();
     expect(postReq?.body.labels).toContain('blocker');
-    expect(postReq?.body.labels).toContain('horizon:delayed');
+    expect(postReq?.body.labels).not.toContain('horizon:delayed');
+    const issuePatch = requests.find(r => r.method === 'PATCH' && r.url.endsWith('/issues/12'));
+    expect(issuePatch).toBeDefined();
+    expect(issuePatch?.body.labels).toBeUndefined();
 
     const closed = await closeGitHubIssue('ghp_test', 'org/repo', 12);
     expect(closed).toBe(true);
@@ -459,7 +469,7 @@ describe('githubClient bidirectional sync', () => {
     expect(resolveGitHubAssigneeLogin(baseMilestone({ owner: 'alice' }), ['octocat', 'alice'], 'octocat')).toBe('alice');
   });
 
-  it('skips GitHub issues without horizon-meta unless already linked, but imports meta issues', async () => {
+  it('skips GitHub issues without hotaru-meta unless already linked, but imports meta issues', async () => {
     const issue = (number: number, body: string) => ({
       id: 300 + number,
       number,
@@ -477,7 +487,7 @@ describe('githubClient bidirectional sync', () => {
         return new Response(JSON.stringify([
           issue(3, '외부에서 생성된 일반 이슈'),
           issue(4, `연결된 일반 이슈`),
-          issue(7, serializeHorizonMeta(baseMilestone({ id: 'M7', title: '이슈 7' })))
+          issue(7, serializeHotaruMeta(baseMilestone({ id: 'M7', title: '이슈 7' })))
         ]), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
@@ -510,7 +520,7 @@ describe('githubClient bidirectional sync', () => {
             html_url: 'https://github.com/org/repo/issues/5',
             body: `원격에서 생성됨
 
-${serializeHorizonMeta(baseMilestone({ id: 'M5', title: '원격 신규 이슈' }))}`,
+${serializeHotaruMeta(baseMilestone({ id: 'M5', title: '원격 신규 이슈' }))}`,
             created_at: '2026-11-26T00:00:00Z',
             updated_at: '2026-11-26T00:00:00Z',
             closed_at: null,
@@ -523,7 +533,7 @@ ${serializeHorizonMeta(baseMilestone({ id: 'M5', title: '원격 신규 이슈' }
             title: 'gh CLI로 만든 일반 이슈',
             state: 'open',
             html_url: 'https://github.com/org/repo/issues/6',
-            body: 'horizon-meta 없음',
+            body: 'hotaru-meta 없음',
             created_at: '2026-11-26T00:00:00Z',
             updated_at: '2026-11-26T00:00:00Z',
             closed_at: null,
@@ -559,5 +569,61 @@ describe('Gantt milestone filtering (owner, feature, task)', () => {
     expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'at_risk' }).map(m => m.id)).toEqual(['M2']);
     expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'completed' }).map(m => m.id)).toEqual(['M1']);
     expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'diamond' }).map(m => m.id)).toEqual(['M3']);
+  });
+});
+
+describe('linked GitHub issues', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('parses issue references the same way in the app and on the server', async () => {
+    // @ts-expect-error Node ESM bridge core without .d.ts
+    const core: any = await import('../../../server/hotaru-core.mjs');
+    const cases: Array<[string, string, { repo: string; number: number } | null]> = [
+      ['12', 'org/repo', { repo: 'org/repo', number: 12 }],
+      ['#12', 'https://github.com/org/repo', { repo: 'org/repo', number: 12 }],
+      ['other/lib#7', 'org/repo', { repo: 'other/lib', number: 7 }],
+      ['https://github.com/other/lib/issues/9', '', { repo: 'other/lib', number: 9 }],
+      ['12', '', null],
+      ['not an issue', 'org/repo', null]
+    ];
+    for (const [input, repo, expected] of cases) {
+      expect(parseGitHubIssueRef(input, repo)).toEqual(expected);
+      expect(core.parseGitHubIssueRef(input, repo)).toEqual(expected);
+    }
+  });
+
+  it('reads an issue for linking and refuses pull requests', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const body = url.endsWith('/issues/5')
+        ? { number: 5, title: '로그인 오류', state: 'closed', html_url: 'https://github.com/org/repo/issues/5' }
+        : { number: 6, title: 'PR', state: 'open', html_url: 'https://github.com/org/repo/pull/6', pull_request: {} };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    const issue = await fetchLinkedGitHubIssue('ghp_test', 'org/repo', 5);
+    expect(issue).toMatchObject({ repo: 'org/repo', number: 5, title: '로그인 오류', state: 'closed' });
+    await expect(fetchLinkedGitHubIssue('ghp_test', 'org/repo', 6)).rejects.toThrow('Pull Request');
+  });
+
+  it('updates an issue without replacing its labels and only removes the blocker label', async () => {
+    const requests: Array<{ method: string; url: string; body?: any }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method || 'GET';
+      requests.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const data = method === 'PATCH'
+        ? { number: 12, html_url: 'https://github.com/org/repo/issues/12', labels: [{ name: 'bug' }, { name: 'blocker' }] }
+        : {};
+      return new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    await pushMilestoneToGitHub('ghp_test', 'org/repo', baseMilestone({ githubIssueNumber: 12 }), [], 'octocat');
+
+    const patch = requests.find(r => r.method === 'PATCH');
+    expect(patch?.body.labels).toBeUndefined();
+    const removals = requests.filter(r => r.method === 'DELETE');
+    expect(removals).toHaveLength(1);
+    expect(removals[0].url).toMatch(/\/issues\/12\/labels\/blocker$/);
   });
 });

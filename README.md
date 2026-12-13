@@ -110,6 +110,7 @@
 | `simulate_schedule_shift` | 일정 변경 영향 시뮬레이션 |
 | `get_project_briefing` | 프로젝트 현황 브리핑(Markdown) |
 | `link_plan_doc` | 저장소의 Markdown 문서를 마일스톤에 연결하거나 해제 |
+| `manage_github_issue_links` | 기존 GitHub 이슈를 마일스톤에 추가 연결 · 해제 · 상태 새로고침 |
 | `sync_github` / `sync_notion` | GitHub · Notion 동기화 실행 |
 
 `link_plan_doc`에 저장소의 절대 경로 `repoRoot`와 저장소 기준 상대 경로 `path`를 지정합니다. 기본적으로 문서 본문도 읽기 전용으로 공유하며, 로컬 전용 연결은 `shareBody: false`로 지정합니다. 파일은 MCP 서버가 실행되는 PC에서 접근할 수 있어야 합니다.

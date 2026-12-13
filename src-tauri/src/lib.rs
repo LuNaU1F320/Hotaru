@@ -304,7 +304,7 @@ fn stop_sync_server(
 #[tauri::command]
 fn get_bundled_mcp_info(app: AppHandle) -> BundledMcpInfo {
     let node_path = resolve_node_executable();
-    let mcp_path = resolve_server_script(&app, "horizon-mcp-server.cjs");
+    let mcp_path = resolve_server_script(&app, "hotaru-mcp-server.cjs");
     let sync_path = resolve_server_script(&app, "sync-server.cjs");
     let bundled = node_path.is_some() && mcp_path.is_some();
 
@@ -314,7 +314,7 @@ fn get_bundled_mcp_info(app: AppHandle) -> BundledMcpInfo {
             .unwrap_or_else(|| "node".to_string()),
         mcp_script_path: mcp_path
             .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|| "<HOTARU_INSTALL_DIR>/resources/server/horizon-mcp-server.cjs".to_string()),
+            .unwrap_or_else(|| "<HOTARU_INSTALL_DIR>/resources/server/hotaru-mcp-server.cjs".to_string()),
         sync_script_path: sync_path
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| "<HOTARU_INSTALL_DIR>/resources/server/sync-server.cjs".to_string()),

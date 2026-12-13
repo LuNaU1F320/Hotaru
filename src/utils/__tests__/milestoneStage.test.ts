@@ -9,7 +9,7 @@ import {
   sortByBoardRank
 } from '../milestoneStage';
 // @ts-expect-error Node ESM bridge core without .d.ts
-import { deriveStage } from '../../../server/horizon-core.mjs';
+import { deriveStage } from '../../../server/hotaru-core.mjs';
 
 const TODAY = '2026-11-10';
 const NOW = '2026-11-10T09:00:00.000Z';

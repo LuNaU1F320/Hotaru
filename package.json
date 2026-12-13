@@ -17,7 +17,7 @@
     "tauri:build": "tauri build",
     "sync-server": "node server/sync-server.js",
     "server": "node server/sync-server.js",
-    "mcp": "node mcp/horizon-mcp-server.mjs",
+    "mcp": "node mcp/hotaru-mcp-server.mjs",
     "test": "vitest run --config config/vite.config.ts"
   },
   "dependencies": {

@@ -2,10 +2,10 @@
   "mcpServers": {
     "hotaru-local": {
       "command": "hotaru-node.exe",
-      "args": ["<HOTARU_INSTALL_DIR>/resources/server/horizon-mcp-server.cjs"],
+      "args": ["<HOTARU_INSTALL_DIR>/resources/server/hotaru-mcp-server.cjs"],
       "env": {
-        "HORIZON_SERVER_URL": "http://127.0.0.1:38124",
-        "HORIZON_REPO_ROOT": "<LOCAL_REPO_ROOT_FOR_link_plan_doc>"
+        "HOTARU_SERVER_URL": "http://127.0.0.1:38124",
+        "HOTARU_REPO_ROOT": "<LOCAL_REPO_ROOT_FOR_link_plan_doc>"
       }
     },
     "hotaru-tailscale-remote": {
