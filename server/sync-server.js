@@ -272,21 +272,29 @@ function replaceMilestonesInDoc(milestones, room = currentRoom()) {
 }
 
 // --- Local Secrets / Integration Config Bridge ---
-function loadIntegrationSecrets() {
+// Tokens are shared by every project on this server; the repository and Notion database are kept per room.
+// Only the default (legacy) room falls back to the old top-level values.
+function loadIntegrationSecrets(room = currentRoom()) {
   let fileCfg = {};
   if (fs.existsSync(SECRETS_FILE)) {
     try {
       fileCfg = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
     } catch {}
   }
+  const roomCfg = fileCfg?.rooms?.[room] || {};
+  const isLegacyRoom = room === ROOM_NAME;
   return {
     github: {
       token: process.env.GITHUB_TOKEN || fileCfg?.github?.token || '',
-      repo: process.env.GITHUB_REPO || fileCfg?.github?.repo || ''
+      repo: process.env.GITHUB_REPO || roomCfg?.github?.repo || (isLegacyRoom ? fileCfg?.github?.repo : '') || ''
     },
     notion: {
       token: process.env.NOTION_TOKEN || fileCfg?.notion?.token || '',
-      databaseId: process.env.NOTION_DATABASE_ID || fileCfg?.notion?.databaseId || ''
+      databaseId:
+        process.env.NOTION_DATABASE_ID ||
+        roomCfg?.notion?.databaseId ||
+        (isLegacyRoom ? fileCfg?.notion?.databaseId : '') ||
+        ''
     },
     projectName: fileCfg?.projectName || 'Hotaru Project',
     targetLaunchDate: fileCfg?.targetLaunchDate || '',
@@ -294,17 +302,32 @@ function loadIntegrationSecrets() {
   };
 }
 
-function saveIntegrationSecrets(patch) {
-  const curr = loadIntegrationSecrets();
+function saveIntegrationSecrets(patch, room = currentRoom()) {
+  let fileCfg = {};
+  if (fs.existsSync(SECRETS_FILE)) {
+    try {
+      fileCfg = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
+    } catch {}
+  }
+  const curr = loadIntegrationSecrets(room);
+  const rooms = { ...(fileCfg.rooms || {}) };
+  rooms[room] = {
+    github: { repo: patch.github && 'repo' in patch.github ? String(patch.github.repo || '') : curr.github.repo },
+    notion: {
+      databaseId:
+        patch.notion && 'databaseId' in patch.notion ? String(patch.notion.databaseId || '') : curr.notion.databaseId
+    }
+  };
   const next = {
-    github: { ...curr.github, ...(patch.github || {}) },
-    notion: { ...curr.notion, ...(patch.notion || {}) },
+    github: { token: patch.github && 'token' in patch.github ? String(patch.github.token || '') : fileCfg?.github?.token || '', repo: fileCfg?.github?.repo || '' },
+    notion: { token: patch.notion && 'token' in patch.notion ? String(patch.notion.token || '') : fileCfg?.notion?.token || '', databaseId: fileCfg?.notion?.databaseId || '' },
+    rooms,
     projectName: patch.projectName || curr.projectName,
     targetLaunchDate: patch.targetLaunchDate ?? curr.targetLaunchDate,
     currentUserName: String(patch.currentUserName || '').trim() || curr.currentUserName
   };
   fs.writeFileSync(SECRETS_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
-  return next;
+  return loadIntegrationSecrets(room);
 }
 
 // --- Discord notifications (one config per room/project; the webhook URL stays in this file) ---

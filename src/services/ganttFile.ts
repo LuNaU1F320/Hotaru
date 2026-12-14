@@ -1,3 +1,4 @@
+import { extractProjectIntegrations } from '../utils/projectIntegrations';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getTodayStr } from '../engine/dateUtils';
 import { Milestone, ProjectData } from '../types/milestone';
@@ -106,7 +107,9 @@ export function parseGanttFileContent(jsonText: string): ProjectData | null {
       settings: {
         calendarMode: parsed.settings?.calendarMode === 'working_days' ? 'working_days' : 'calendar',
         autoCascade: parsed.settings?.autoCascade ?? true,
-        ...(parsed.settings?.integrations ? { integrations: parsed.settings.integrations } : {})
+        ...(parsed.settings?.integrations?.github && parsed.settings.integrations.notion
+          ? { integrations: extractProjectIntegrations(parsed.settings.integrations) }
+          : {})
       },
       createdAt: typeof parsed.createdAt === 'string' && parsed.createdAt ? parsed.createdAt : today,
       updatedAt: typeof parsed.updatedAt === 'string' && parsed.updatedAt ? parsed.updatedAt : today

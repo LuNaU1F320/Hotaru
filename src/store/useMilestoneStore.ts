@@ -66,6 +66,12 @@ import {
   serverKey
 } from '../services/serverBookmarks';
 import { getEffectiveProfile, withProjectProfileOverride } from '../utils/projectProfile';
+import {
+  emptyProjectIntegrations,
+  extractProjectIntegrations,
+  mergeProjectIntegrations,
+  withProjectIntegrations
+} from '../utils/projectIntegrations';
 import { describeMilestoneChanges } from '../utils/discordChanges';
 import { requestDiscordNotify, type DiscordNotifyRequest } from '../services/discordNotify';
 import type { ServerProjectSummary } from '../services/serverProjects';
@@ -567,6 +573,14 @@ function applyProjectToWorkspace(
   const linked: ProjectData = project.sync === link ? project : { ...project, sync: link };
   connectProjectRoom(get, linked);
 
+  // A project saved before integrations became per-project keeps what the global settings had.
+  const globalIntegrations = readGlobalIntegrations();
+  const ownedLinked: ProjectData = linked.settings.integrations
+    ? linked
+    : { ...linked, settings: { ...linked.settings, integrations: extractProjectIntegrations(globalIntegrations) } };
+  const integrationSettings = mergeProjectIntegrations(globalIntegrations, ownedLinked);
+  void pushConfigToSyncBridge(integrationSettings, ownedLinked);
+
   // A room that never synced belongs to this PC's own copy, so it is seeded right away (this also keeps
   // offline use working). Once it has synced, the server is the source of truth: writing a possibly stale
   // local copy would overwrite newer teammate edits, so onRoomSynced only seeds a room that came back empty.
@@ -585,7 +599,11 @@ function applyProjectToWorkspace(
   const hasLinkedFile = Boolean(getProjectGanttPath(linked.id));
 
   set({
-    currentProject: linked,
+    currentProject: ownedLinked,
+    integrationSettings,
+    githubPreviewResult: null,
+    notionPreviewItems: [],
+    notionPreviewResult: null,
     milestones: linked.milestones,
     timelineStartStr: bounds.startDate,
     totalDays: bounds.totalDays,
@@ -665,11 +683,13 @@ function syncMilestonesFromIntegration(
   runLocalYjsTransaction(() => {
     writeYMilestones(nextMilestones, 'replace');
   });
-  localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-
   const { currentProject } = get();
+  writeGlobalIntegrations(updatedSettings, currentProject !== null);
   if (currentProject) {
-    const updatedProj = { ...currentProject, milestones: nextMilestones, updatedAt: getTodayStr() };
+    const updatedProj = withProjectIntegrations(
+      { ...currentProject, milestones: nextMilestones, updatedAt: getTodayStr() },
+      updatedSettings
+    );
     const boundsExtra = updateBounds
       ? (() => {
           const bounds = calculateTimelineRange(nextMilestones, currentProject.targetLaunchDate);
@@ -696,11 +716,14 @@ async function pushConfigToSyncBridge(
   project?: ProjectData | null
 ): Promise<void> {
   try {
+    // Tokens only go to the bundled server of this PC, never to a teammate's server.
+    if (project?.sync && project.sync.serverId !== LOCAL_SERVER_ID) return;
     const serverUrl = settings.syncNetwork?.serverUrl || getCurrentSyncUrl();
     const baseUrl = getSyncHttpBaseUrl(serverUrl);
     const token = settings.syncNetwork?.apiToken || getStoredSyncToken();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
+    if (project?.sync?.room) headers['X-Hotaru-Room'] = project.sync.room;
 
     await universalFetch(`${baseUrl}/api/integrations/config`, {
       method: 'POST',
@@ -718,6 +741,50 @@ async function pushConfigToSyncBridge(
     });
   } catch {
     // Bridge offline: ignore gracefully in local-only mode
+  }
+}
+
+function readGlobalIntegrations(): IntegrationSettings {
+  try {
+    const raw = readStorageWithLegacyFallback(STORAGE_KEY_INTEGRATIONS, 'horizon_integrations_v1');
+    if (raw) return { ...defaultIntegrationSettings, ...JSON.parse(raw) };
+  } catch {}
+  return defaultIntegrationSettings;
+}
+
+/**
+ * Tokens and server settings are global. While a project is open its repository and Notion database
+ * belong to the project, so the global copy keeps its older values (what projects without their own
+ * settings start from) and only takes the tokens.
+ */
+function writeGlobalIntegrations(settings: IntegrationSettings, projectScoped: boolean): void {
+  let toStore = settings;
+  if (projectScoped) {
+    const stored = readGlobalIntegrations();
+    toStore = {
+      ...settings,
+      github: { ...stored.github, token: settings.github.token },
+      notion: { ...stored.notion, token: settings.notion.token }
+    };
+  }
+  localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(toStore));
+}
+
+function persistIntegrations(
+  get: StoreGet,
+  set: StoreSet,
+  settings: IntegrationSettings,
+  extra: Partial<MilestoneStoreState> = {}
+): void {
+  const { currentProject } = get();
+  writeGlobalIntegrations(settings, currentProject !== null);
+  if (currentProject) {
+    persistProjectState(get, set, withProjectIntegrations(currentProject, settings), {
+      integrationSettings: settings,
+      ...extra
+    });
+  } else {
+    set({ integrationSettings: settings, ...extra });
   }
 }
 
@@ -1059,7 +1126,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       targetLaunchDate: summary.targetLaunchDate || addDays(today, 30),
       members: [],
       milestones: [],
-      settings: { calendarMode: 'calendar', autoCascade: true },
+      settings: { calendarMode: 'calendar', autoCascade: true, integrations: emptyProjectIntegrations() },
       sync: { serverId, room: summary.room },
       createdAt: today,
       updatedAt: today
@@ -1099,6 +1166,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       newProj = createBlankProject(name, targetDate, userName);
       if (description) newProj.description = description;
     }
+
+    newProj.settings = { ...newProj.settings, integrations: emptyProjectIntegrations() };
 
     const updatedProjects = [newProj, ...projects];
     try {
@@ -2103,8 +2172,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   closeIntegrationsModal: () => set({ isIntegrationsModalOpen: false }),
 
   saveIntegrationSettings: (settings: IntegrationSettings) => {
-    localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(settings));
-    set({ integrationSettings: settings });
+    persistIntegrations(get, set, settings);
     void pushConfigToSyncBridge(settings, get().currentProject);
   },
 
@@ -2122,8 +2190,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         lastSyncedAt: undefined
       }
     };
-    localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updated));
-    set({ integrationSettings: updated, githubPreviewResult: null });
+    persistIntegrations(get, set, updated, { githubPreviewResult: null });
     void pushConfigToSyncBridge(updated, currentProject);
   },
 
@@ -2138,8 +2205,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         lastSyncedAt: undefined
       }
     };
-    localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updated));
-    set({ integrationSettings: updated, notionPreviewItems: [], notionPreviewResult: null });
+    persistIntegrations(get, set, updated, { notionPreviewItems: [], notionPreviewResult: null });
     void pushConfigToSyncBridge(updated, currentProject);
   },
 
@@ -2175,8 +2241,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         autoSyncGitHub: integrationSettings.syncNetwork?.autoSyncGitHub ?? false
       }
     };
-    localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
-    set({ syncServerUrl: normalized, integrationSettings: updatedSettings });
+    persistIntegrations(get, set, updatedSettings, { syncServerUrl: normalized });
     // The bundled server's address or token changed: reopen the open project's room with the new values.
     if (reconnectProject) connectProjectRoom(get, reconnectProject);
     void pushConfigToSyncBridge(updatedSettings, currentProject);
@@ -2214,9 +2279,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           }
         : integrationSettings;
       if (result.authenticatedUser?.login) {
-        localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
+        persistIntegrations(get, set, updatedSettings, { githubPreviewResult: result });
+      } else {
+        set({ githubPreviewResult: result });
       }
-      set({ githubPreviewResult: result, integrationSettings: updatedSettings });
       const { pullCount, pushCount, conflictCount } = result.summary;
       const message =
         pullCount === 0 && pushCount === 0

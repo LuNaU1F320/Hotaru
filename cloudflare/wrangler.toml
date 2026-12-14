@@ -1,0 +1,21 @@
+name = "hotaru-sync"
+main = "src/index.js"
+compatibility_date = "2025-04-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDO"
+
+[[durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "RegistryDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDO", "RegistryDO"]
+
+# Secrets (never put them in this file):
+#   npx wrangler secret put API_TOKEN
+# Optional extra browser origins, comma separated:
+#   [vars]
+#   ALLOWED_ORIGINS = "https://example.com"

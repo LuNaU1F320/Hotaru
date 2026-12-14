@@ -38,8 +38,9 @@ export const DiscordSettingsSection: React.FC = () => {
       <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] text-slate-600 flex items-center gap-2">
         <Bell className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
         <span>
-          디스코드 알림은 호스트 서버가 보냅니다.
-          {config ? (config.enabled ? ' 이 프로젝트는 알림이 켜져 있습니다.' : ' 이 프로젝트는 알림이 꺼져 있습니다.') : ''}
+          {error
+            ? error
+            : `디스코드 알림은 호스트 서버가 보냅니다.${config ? (config.enabled ? ' 이 프로젝트는 알림이 켜져 있습니다.' : ' 이 프로젝트는 알림이 꺼져 있습니다.') : ''}`}
         </span>
       </div>
     );

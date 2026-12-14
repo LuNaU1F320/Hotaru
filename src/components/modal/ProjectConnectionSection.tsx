@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Check, Server, UserRound } from 'lucide-react';
+import { Copy, Check, Server, UserRound, Trash2 } from 'lucide-react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { ColorPicker } from '../common/ColorPicker';
 import { buildInviteLink } from '../../services/inviteLink';
+import { deleteServerProject } from '../../services/serverProjects';
 import { LOCAL_SERVER_ID, LOCAL_SERVER_NAME, resolveServer } from '../../services/serverBookmarks';
 import { getStoredSyncToken } from '../../crdt/provider';
 import { getEffectiveProfile } from '../../utils/projectProfile';
@@ -27,6 +28,8 @@ export const ProjectConnectionSection: React.FC = () => {
   const [role, setRole] = useState('');
   const [color, setColor] = useState('#4f46e5');
   const [profileSaved, setProfileSaved] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deleteMessage, setDeleteMessage] = useState<string | null>(null);
 
   const projectId = currentProject?.id;
   useEffect(() => {
@@ -59,6 +62,17 @@ export const ProjectConnectionSection: React.FC = () => {
       setTimeout(() => setCopied(null), 1800);
     } catch {
       setInviteError('클립보드에 복사하지 못했습니다.');
+    }
+  };
+
+  const deleteOnServer = async () => {
+    if (!link || !server) return;
+    try {
+      await deleteServerProject(server.url, server.token, link.room);
+      setDeleteMessage('서버에서 삭제했습니다. 이 PC의 사본은 그대로 남아 있습니다.');
+      setDeleteConfirm('');
+    } catch (err) {
+      setDeleteMessage(err instanceof Error ? err.message : '삭제하지 못했습니다.');
     }
   };
 
@@ -120,6 +134,31 @@ export const ProjectConnectionSection: React.FC = () => {
             </button>
           </div>
           {inviteError && <p className="text-[11px] text-rose-600">{inviteError}</p>}
+          {link.serverId !== LOCAL_SERVER_ID && (
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <p className="text-[11px] text-slate-600">
+                서버에서 이 프로젝트를 삭제합니다. 모든 팀원의 서버 데이터가 지워지고 되돌릴 수 없습니다. 확인하려면 방 이름을 그대로 입력하세요.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={deleteConfirm}
+                  onChange={(e) => setDeleteConfirm(e.target.value)}
+                  placeholder={link.room}
+                  className="flex-1 min-w-0 px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                />
+                <button
+                  type="button"
+                  disabled={deleteConfirm !== link.room}
+                  onClick={() => void deleteOnServer()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  서버에서 삭제
+                </button>
+              </div>
+              {deleteMessage && <p className="text-[11px] text-slate-600">{deleteMessage}</p>}
+            </div>
+          )}
         </div>
       )}
 

@@ -205,6 +205,12 @@ export interface NotionIntegrationConfig {
   lastSyncedAt?: string;
 }
 
+/** Per-project part of the integrations: no tokens, those stay in this PC's global settings. */
+export interface ProjectIntegrationSettings {
+  github: Omit<GitHubIntegrationConfig, 'token'>;
+  notion: Omit<NotionIntegrationConfig, 'token'>;
+}
+
 export interface SyncNetworkConfig {
   serverUrl: string;
   apiToken?: string;
@@ -266,7 +272,7 @@ export interface UserProfile {
 export interface ProjectSettings {
   calendarMode: 'calendar' | 'working_days';
   autoCascade: boolean;
-  integrations?: IntegrationSettings;
+  integrations?: ProjectIntegrationSettings;
 }
 
 export interface ProjectData {
