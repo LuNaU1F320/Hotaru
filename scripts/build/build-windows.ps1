@@ -50,8 +50,9 @@ $bundleDir = Join-Path $RootDir "src-tauri\target\release\bundle\nsis"
 $releaseDir = Join-Path $RootDir "release"
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 
-$exe = Get-ChildItem $bundleDir -Filter "*-setup.exe" | Select-Object -First 1
-$sig = Get-ChildItem $bundleDir -Filter "*-setup.exe.sig" | Select-Object -First 1
+$buildVersion = (Get-Content (Join-Path $RootDir "package.json") -Raw | ConvertFrom-Json).version
+$exe = Get-ChildItem $bundleDir -Filter "*_${buildVersion}_*-setup.exe" | Select-Object -First 1
+$sig = Get-ChildItem $bundleDir -Filter "*_${buildVersion}_*-setup.exe.sig" | Select-Object -First 1
 
 if ($exe) {
   Copy-Item $exe.FullName -Destination (Join-Path $releaseDir $exe.Name) -Force
