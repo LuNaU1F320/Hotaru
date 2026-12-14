@@ -11,11 +11,13 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { registerHotaruMcpTools } from './mcp-tools.mjs';
 
 const SERVER_URL = (process.env.HOTARU_SERVER_URL || process.env.HORIZON_SERVER_URL || 'http://127.0.0.1:38124').replace(/\/$/, '');
+const ROOM = (process.env.HOTARU_ROOM || '').trim();
 const API_TOKEN = process.env.HOTARU_API_TOKEN || process.env.HORIZON_API_TOKEN || process.env.SYNC_API_TOKEN || '';
 
 async function bridgeRequest(endpoint, method = 'GET', body) {
   const headers = {
     'Content-Type': 'application/json',
+    ...(ROOM ? { 'X-Hotaru-Room': ROOM } : {}),
     ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {})
   };
   let res;
@@ -60,6 +62,13 @@ const remoteBackend = {
   },
   async reorderMilestones(args) {
     return bridgeRequest('/api/milestones/reorder', 'POST', args);
+  },
+  async notifyDiscord(args) {
+    return bridgeRequest('/api/discord/notify', 'POST', { ...args, source: 'mcp' });
+  },
+  async setTaskNotification(args) {
+    const data = await bridgeRequest('/api/discord/task-setting', 'POST', args);
+    return data.milestone;
   },
   async setPlanDocSnapshot(milestoneId, path, snapshot) {
     return bridgeRequest('/api/plan-doc-snapshot', 'POST', { milestoneId, path, snapshot });

@@ -102,6 +102,8 @@ export interface Milestone {
   boardRank?: number;
   /** Sort key for Gantt row ordering (ascending). */
   ganttOrder?: number;
+  /** Discord notification override for this task. Missing keys follow the project's defaults. */
+  discordNotify?: { update?: boolean; blocker?: boolean };
   // External Integration links & Sync metadata
   githubIssueNumber?: number;
   githubIssueUrl?: string;
@@ -209,6 +211,8 @@ export interface SyncNetworkConfig {
   autoSyncGitHub: boolean;
   /** Bind the bundled server to all interfaces (Tailscale/LAN). Defaults to loopback only. */
   exposeToNetwork?: boolean;
+  /** Address teammates use to reach this PC's server (tunnel URL, Tailscale or LAN address). Used in invite links. */
+  publicUrl?: string;
 }
 
 export interface IntegrationSettings {
@@ -223,11 +227,39 @@ export interface TeamMember {
   color: string;
 }
 
+/** Per-project overrides of the global profile. Missing fields fall back to the global profile. */
+export interface ProjectProfileOverride {
+  nickname?: string;
+  role?: string;
+  color?: string;
+}
+
+/** A Sync server the user connects to. The server bundled with this app is implicit (id 'local'). */
+export interface ServerBookmark {
+  id: string;
+  name: string;
+  url: string;
+  token: string;
+  /** Room opened last on this server; reopened automatically on the next connect. */
+  lastRoom?: string;
+}
+
+/** Where a project lives on a Sync server. */
+export interface ProjectSyncLink {
+  serverId: string;
+  room: string;
+  /** True once the room finished its first sync. Before that, local milestones may seed the room. */
+  syncedOnce?: boolean;
+}
+
 export interface UserProfile {
   id: string;
   nickname: string;
   role: string;
   color: string;
+  /** Small data URL. Kept on this PC only and shared through awareness while connected. */
+  avatar?: string;
+  projectProfiles?: Record<string, ProjectProfileOverride>;
   createdAt: string;
 }
 
@@ -245,6 +277,8 @@ export interface ProjectData {
   members: TeamMember[];
   milestones: Milestone[];
   settings: ProjectSettings;
+  /** Server and room of this project. Unset means the bundled server with the default room. */
+  sync?: ProjectSyncLink;
   createdAt: string;
   updatedAt: string;
 }
@@ -255,6 +289,7 @@ export interface ActiveEditor {
     name: string;
     role: string;
     color: string;
+    avatar?: string;
   };
   milestoneId: string | null;
 }
@@ -275,14 +310,14 @@ export interface NotificationItem {
 }
 
 export const AVATAR_COLORS = [
-  'bg-indigo-600 text-white border-indigo-700',
-  'bg-sky-600 text-white border-sky-700',
-  'bg-emerald-600 text-white border-emerald-700',
-  'bg-violet-600 text-white border-violet-700',
-  'bg-amber-600 text-white border-amber-700',
-  'bg-rose-600 text-white border-rose-700',
-  'bg-teal-600 text-white border-teal-700',
-  'bg-slate-700 text-white border-slate-800'
+  '#4f46e5',
+  '#0284c7',
+  '#059669',
+  '#7c3aed',
+  '#d97706',
+  '#e11d48',
+  '#0d9488',
+  '#334155'
 ];
 
 export const ROLE_PRESETS = [

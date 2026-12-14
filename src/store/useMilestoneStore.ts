@@ -16,6 +16,9 @@ import {
   NotionValidationResult,
   GitHubSyncPreviewResult,
   PlanDocLink,
+  ProjectProfileOverride,
+  ProjectSyncLink,
+  ServerBookmark,
   MilestoneStage
 } from '../types/milestone';
 import {
@@ -52,7 +55,20 @@ import {
 } from '../integrations/syncOrchestrator';
 import { universalFetch } from '../integrations/httpClient';
 import { computeMilestoneSyncHash, createBaseSnapshot } from '../integrations/briefingFormatter';
-import { ydoc, yMilestonesMap, yPlanDocsMap, readYMilestones, writeYMilestones } from '../crdt/ydoc';
+import { ydoc, yMilestonesMap, yPlanDocsMap, yMetaMap, readYMilestones, writeYMilestones } from '../crdt/ydoc';
+import {
+  LOCAL_SERVER_ID,
+  loadServerBookmarks,
+  projectIdFromRoom,
+  resolveServer,
+  roomForProject,
+  saveServerBookmarks,
+  serverKey
+} from '../services/serverBookmarks';
+import { getEffectiveProfile, withProjectProfileOverride } from '../utils/projectProfile';
+import { describeMilestoneChanges } from '../utils/discordChanges';
+import { requestDiscordNotify, type DiscordNotifyRequest } from '../services/discordNotify';
+import type { ServerProjectSummary } from '../services/serverProjects';
 import {
   PlanMarkdownFile,
   buildPlanRefresh,
@@ -67,7 +83,12 @@ import {
   getSyncHttpBaseUrl,
   getStoredSyncToken,
   reconnectSyncServer,
+  activateRoom,
+  deactivateRoom,
+  getActiveRoom,
   onAwarenessChange,
+  onDocReplaced,
+  onRoomSynced,
   onSyncStatusChange
 } from '../crdt/provider';
 import {
@@ -81,6 +102,7 @@ import { propagateCascade } from '../engine/cascadeEngine';
 import {
   getTodayStr,
   calculateTimelineRange,
+  addDays,
   diffDays
 } from '../engine/dateUtils';
 import {
@@ -119,6 +141,7 @@ interface MilestoneStoreState {
   notifications: NotificationItem[];
   activeBlockerTag: BlockerTag;
   isSyncConnected: boolean;
+  serverBookmarks: ServerBookmark[];
 
   // Search & Filter
   searchQuery: string;
@@ -134,8 +157,16 @@ interface MilestoneStoreState {
 
   // Actions: User Profile
   initApp: () => void;
-  saveProfile: (nickname: string, role: string, color: string) => void;
+  saveProfile: (nickname: string, role: string, color: string, avatar?: string) => void;
   updateProfile: (partial: Partial<UserProfile>) => void;
+  /** Sets the nickname, role and color shown in one project. Empty fields fall back to the global profile. */
+  updateProjectProfile: (projectId: string, override: ProjectProfileOverride) => void;
+  addServerBookmark: (name: string, url: string, token: string) => ServerBookmark;
+  removeServerBookmark: (id: string) => void;
+  /** Moves the open project to another server (same room name). */
+  setProjectServer: (serverId: string) => void;
+  /** Opens a project a server holds, creating a local copy the first time. */
+  joinServerProject: (serverId: string, summary: ServerProjectSummary) => void;
   logout: () => void;
 
   // Actions: Project Hub
@@ -390,6 +421,8 @@ function persistProjectState(
     localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(updatedProjects));
   } catch {}
 
+  if (get().currentProject?.id === updatedProject.id) writeProjectMeta(updatedProject);
+
   const shouldUpdateCurrent = options.updateCurrentProject ?? true;
   set({
     ...extra,
@@ -402,27 +435,158 @@ function persistProjectState(
   }
 }
 
+function localServerToken(get: StoreGet): string {
+  return get().integrationSettings.syncNetwork?.apiToken || getStoredSyncToken();
+}
+
+/** Opens the project's room on its server and shows the profile the user chose for this project. */
+function connectProjectRoom(get: StoreGet, project: ProjectData): void {
+  const link = project.sync;
+  if (!link) return;
+  const server = resolveServer(link.serverId, get().serverBookmarks, localServerToken(get));
+  activateRoom({ room: link.room, serverUrl: server?.url, token: server?.token, persist: true });
+  applyProfileForProject(get().userProfile, project.id);
+}
+
+/**
+ * Tells the server about a change this user just made. The server decides whether anything is sent
+ * (master switch, project defaults, task setting). Nothing is requested while offline, in simulation,
+ * or for changes merged in from other people, so each change is announced once, by the person who made it.
+ */
+function notifyDiscord(get: StoreGet, payload: Omit<DiscordNotifyRequest, 'actor'>): void {
+  const { currentProject, simulationMode, isSyncConnected, serverBookmarks, userProfile } = get();
+  const link = currentProject?.sync;
+  if (!link || simulationMode || !isSyncConnected || !userProfile) return;
+  const server = resolveServer(link.serverId, serverBookmarks, localServerToken(get));
+  if (!server) return;
+  const target = { serverUrl: server.url, token: server.token, room: link.room };
+  const request = { ...payload, actor: getEffectiveProfile(userProfile, currentProject.id).nickname };
+  // The change travels over the WebSocket; give it a moment to reach the server before the server looks the task up.
+  setTimeout(() => requestDiscordNotify(target, request), 500);
+}
+
+const DISCORD_EDIT_QUIET_MS = 2500;
+const pendingDiscordEdits = new Map<string, { projectId: string | undefined; before: Milestone; timer: ReturnType<typeof setTimeout> }>();
+
+/**
+ * Collects edits of one task (typing a title fires an update per keystroke) and announces them once
+ * the edits pause, as the difference between the task before the first edit and after the last.
+ */
+function queueDiscordUpdate(get: StoreGet, id: string, before: Milestone): void {
+  const existing = pendingDiscordEdits.get(id);
+  if (existing) clearTimeout(existing.timer);
+  const projectId = get().currentProject?.id;
+  const entryBefore = existing?.before ?? before;
+  const timer = setTimeout(() => {
+    pendingDiscordEdits.delete(id);
+    if (get().currentProject?.id !== projectId) return;
+    const current = get().milestones.find(m => m.id === id);
+    if (!current) return;
+    const changes = describeMilestoneChanges(entryBefore, current);
+    if (changes.length > 0) notifyDiscord(get, { event: 'update', milestoneId: id, changes });
+  }, DISCORD_EDIT_QUIET_MS);
+  pendingDiscordEdits.set(id, { projectId, before: entryBefore, timer });
+}
+
+function applyProfileForProject(profile: UserProfile | null, projectId: string | null): void {
+  if (!profile) return;
+  setCurrentUserProfile(getEffectiveProfile(profile, projectId));
+  initAwareness();
+}
+
+const PROJECT_META_KEYS = ['name', 'description', 'targetLaunchDate', 'members', 'createdAt'] as const;
+
+function projectMetaEntries(project: ProjectData): Record<(typeof PROJECT_META_KEYS)[number], string> {
+  return {
+    name: project.name,
+    description: project.description,
+    targetLaunchDate: project.targetLaunchDate,
+    members: JSON.stringify(project.members),
+    createdAt: project.createdAt
+  };
+}
+
+/** Shares the project's name, dates and members through the room. Only changed values are written. */
+function writeProjectMeta(project: ProjectData): void {
+  // Before the first sync the room may already hold the real meta; the sync handler decides then.
+  if (!project.sync?.syncedOnce || getActiveRoom() !== project.sync.room) return;
+  const entries = projectMetaEntries(project);
+  const changed = PROJECT_META_KEYS.filter(key => yMetaMap.get(key) !== entries[key]);
+  if (changed.length === 0) return;
+  ydoc.transact(() => {
+    changed.forEach(key => yMetaMap.set(key, entries[key]));
+  });
+}
+
+/** Project fields found in the room's meta, validated; null when the room has none yet. */
+function readRemoteProjectMeta(): Partial<ProjectData> | null {
+  const name = yMetaMap.get('name');
+  if (typeof name !== 'string' || !name.trim()) return null;
+  const meta: Partial<ProjectData> = { name: name.trim().slice(0, 200) };
+  const description = yMetaMap.get('description');
+  if (typeof description === 'string') meta.description = description.slice(0, 5000);
+  const target = yMetaMap.get('targetLaunchDate');
+  if (typeof target === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(target)) meta.targetLaunchDate = target;
+  const createdAt = yMetaMap.get('createdAt');
+  if (typeof createdAt === 'string') meta.createdAt = createdAt.slice(0, 40);
+  try {
+    const members = JSON.parse(yMetaMap.get('members') || '[]');
+    if (Array.isArray(members)) {
+      meta.members = members
+        .filter(m => m && typeof m.name === 'string' && m.name.trim())
+        .slice(0, 200)
+        .map(m => ({
+          name: String(m.name).slice(0, 80),
+          role: typeof m.role === 'string' ? m.role.slice(0, 80) : '',
+          color: typeof m.color === 'string' ? m.color.slice(0, 200) : '#4f46e5'
+        }));
+    }
+  } catch {}
+  return meta;
+}
+
+function remoteMetaDiffers(project: ProjectData, meta: Partial<ProjectData>): boolean {
+  return (Object.keys(meta) as (keyof ProjectData)[]).some(
+    key => JSON.stringify(project[key]) !== JSON.stringify(meta[key])
+  );
+}
+
 function applyProjectToWorkspace(
   get: StoreGet,
   set: StoreSet,
   project: ProjectData,
   extra: Partial<MilestoneStoreState> = {}
 ): void {
-  isApplyingGanttFile = true;
-  try {
-    runLocalYjsTransaction(() => {
-      writeYMilestones(project.milestones, 'replace');
-    });
-  } finally {
-    isApplyingGanttFile = false;
+  // A project reloaded from a .gantt file carries no server link; keep the one this PC already had.
+  const link: ProjectSyncLink =
+    project.sync ??
+    get().projects.find(p => p.id === project.id)?.sync ?? {
+      serverId: LOCAL_SERVER_ID,
+      room: roomForProject(project.id)
+    };
+  const linked: ProjectData = project.sync === link ? project : { ...project, sync: link };
+  connectProjectRoom(get, linked);
+
+  // A room that never synced belongs to this PC's own copy, so it is seeded right away (this also keeps
+  // offline use working). Once it has synced, the server is the source of truth: writing a possibly stale
+  // local copy would overwrite newer teammate edits, so onRoomSynced only seeds a room that came back empty.
+  if (!linked.sync?.syncedOnce && linked.milestones.length > 0) {
+    isApplyingGanttFile = true;
+    try {
+      runLocalYjsTransaction(() => {
+        writeYMilestones(linked.milestones, 'replace');
+      });
+    } finally {
+      isApplyingGanttFile = false;
+    }
   }
 
-  const bounds = calculateTimelineRange(project.milestones, project.targetLaunchDate);
-  const hasLinkedFile = Boolean(getProjectGanttPath(project.id));
+  const bounds = calculateTimelineRange(linked.milestones, linked.targetLaunchDate);
+  const hasLinkedFile = Boolean(getProjectGanttPath(linked.id));
 
   set({
-    currentProject: project,
-    milestones: project.milestones,
+    currentProject: linked,
+    milestones: linked.milestones,
     timelineStartStr: bounds.startDate,
     totalDays: bounds.totalDays,
     currentView: 'workspace',
@@ -610,6 +774,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   notifications: [],
   activeBlockerTag: '블로커 발생',
   isSyncConnected: false,
+  serverBookmarks: loadServerBookmarks(),
   isIntegrationsModalOpen: false,
   isSyncingExternal: false,
   integrationSettings: defaultIntegrationSettings,
@@ -674,7 +839,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       windowListenersBound = true;
 
       // Subscribe to Yjs changes
-      yMilestonesMap.observeDeep(() => {
+      const handleMilestonesChanged = () => {
         const { currentProject, simulationMode } = get();
         if (!currentProject) return;
 
@@ -698,6 +863,41 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
             });
           }
         }
+      };
+
+      // Project name, dates and members sent by teammates through the room.
+      const handleMetaChanged = (_event: unknown, transaction: { local: boolean }) => {
+        if (transaction.local) return;
+        const { currentProject } = get();
+        const remote = readRemoteProjectMeta();
+        if (!currentProject || !remote || !remoteMetaDiffers(currentProject, remote)) return;
+        persistProjectState(get, set, { ...currentProject, ...remote, updatedAt: getTodayStr() });
+      };
+
+      // Each project room has its own doc, so observers are attached again whenever the doc is replaced.
+      const bindDocObservers = () => {
+        yMilestonesMap.observeDeep(handleMilestonesChanged);
+        yMetaMap.observe(handleMetaChanged);
+      };
+      bindDocObservers();
+      onDocReplaced(bindDocObservers);
+
+      // First sync of a room: adopt the shared project meta, or seed an empty room from the local copy.
+      onRoomSynced((room) => {
+        const { currentProject, milestones } = get();
+        if (!currentProject?.sync || currentProject.sync.room !== room) return;
+        const remote = readRemoteProjectMeta();
+        if (readYMilestones().length === 0 && milestones.length > 0) {
+          runLocalYjsTransaction(() => {
+            writeYMilestones(milestones, 'replace');
+          });
+        }
+        persistProjectState(get, set, {
+          ...currentProject,
+          ...(remote ?? {}),
+          milestones,
+          sync: { ...currentProject.sync, syncedOnce: true }
+        });
       });
 
       // Subscribe to Awareness presence
@@ -744,12 +944,13 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
   },
 
-  saveProfile: (nickname: string, role: string, color: string) => {
+  saveProfile: (nickname: string, role: string, color: string, avatar?: string) => {
     const newProfile: UserProfile = {
       id: 'u-' + Date.now(),
       nickname: nickname.trim(),
       role: role.trim(),
       color,
+      avatar,
       createdAt: new Date().toISOString()
     };
 
@@ -779,8 +980,92 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
     const updated = { ...userProfile, ...partial };
     localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(updated));
-    setCurrentUserProfile(updated);
+    setCurrentUserProfile(getEffectiveProfile(updated, get().currentProject?.id));
     set({ userProfile: updated });
+  },
+
+  updateProjectProfile: (projectId: string, override: ProjectProfileOverride) => {
+    const { userProfile, currentProject } = get();
+    if (!userProfile) return;
+    const before = getEffectiveProfile(userProfile, projectId);
+    const updated = withProjectProfileOverride(userProfile, projectId, override);
+    localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(updated));
+    set({ userProfile: updated });
+    if (currentProject?.id !== projectId) return;
+
+    applyProfileForProject(updated, projectId);
+    const after = getEffectiveProfile(updated, projectId);
+    // The user's own member entry follows the name and color chosen for this project.
+    const member = currentProject.members.find(m => m.name === before.nickname);
+    const nameFree = after.nickname === before.nickname || !currentProject.members.some(m => m.name === after.nickname);
+    if (member && nameFree && (after.nickname !== before.nickname || after.color !== member.color)) {
+      get().updateTeamMember(before.nickname, { ...member, name: after.nickname, color: after.color });
+    }
+  },
+
+  addServerBookmark: (name: string, url: string, token: string) => {
+    const { serverBookmarks } = get();
+    const existing = serverBookmarks.find(b => serverKey(b.url) === serverKey(url));
+    const bookmark: ServerBookmark = existing
+      ? { ...existing, name: name.trim() || existing.name, token: token.trim() }
+      : {
+          id: 'srv-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          name: name.trim() || url.trim(),
+          url: url.trim(),
+          token: token.trim()
+        };
+    const next = existing
+      ? serverBookmarks.map(b => (b.id === existing.id ? bookmark : b))
+      : [...serverBookmarks, bookmark];
+    saveServerBookmarks(next);
+    set({ serverBookmarks: next });
+    return bookmark;
+  },
+
+  removeServerBookmark: (id: string) => {
+    const next = get().serverBookmarks.filter(b => b.id !== id);
+    saveServerBookmarks(next);
+    set({ serverBookmarks: next });
+  },
+
+  setProjectServer: (serverId: string) => {
+    const { currentProject } = get();
+    if (!currentProject?.sync || currentProject.sync.serverId === serverId) return;
+    const updated: ProjectData = { ...currentProject, sync: { ...currentProject.sync, serverId, syncedOnce: false } };
+    persistProjectState(get, set, updated);
+    connectProjectRoom(get, updated);
+  },
+
+  joinServerProject: (serverId: string, summary: ServerProjectSummary) => {
+    const { projects, serverBookmarks } = get();
+    if (serverId !== LOCAL_SERVER_ID) {
+      const next = serverBookmarks.map(b => (b.id === serverId ? { ...b, lastRoom: summary.room } : b));
+      saveServerBookmarks(next);
+      set({ serverBookmarks: next });
+    }
+
+    const existing = projects.find(p => p.sync?.room === summary.room && p.sync.serverId === serverId);
+    if (existing) {
+      get().selectProject(existing.id);
+      return;
+    }
+
+    const today = getTodayStr();
+    const baseId = projectIdFromRoom(summary.room);
+    const stub: ProjectData = {
+      id: projects.some(p => p.id === baseId) ? `${baseId}-${Date.now().toString(36)}` : baseId,
+      name: summary.name || summary.room,
+      description: summary.description || '',
+      targetLaunchDate: summary.targetLaunchDate || addDays(today, 30),
+      members: [],
+      milestones: [],
+      settings: { calendarMode: 'calendar', autoCascade: true },
+      sync: { serverId, room: summary.room },
+      createdAt: today,
+      updatedAt: today
+    };
+    persistProjectState(get, set, stub, {}, { updateCurrentProject: false, saveGantt: false });
+    applyProjectToWorkspace(get, set, stub);
   },
 
   logout: () => {
@@ -909,6 +1194,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
 
     setActiveEditingMilestone(null);
+    deactivateRoom();
     set({
       currentView: 'project_hub',
       currentProject: null,
@@ -1406,6 +1692,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       cascadeInfo: { ...get().cascadeInfo, ...cascadeResult }
     });
 
+    if (describeMilestoneChanges(target, partial).length > 0) queueDiscordUpdate(get, id, target);
+
     if (triggerCascade && Object.keys(cascadeResult).length > 0) {
       const affectedNames = Object.keys(cascadeResult)
         .map(cid => {
@@ -1467,6 +1755,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       } else {
         set(nextState);
       }
+      notifyDiscord(get, { event: 'create', milestoneId: m.id });
     }
   },
 
@@ -1586,6 +1875,13 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
 
     const m = milestones.find(item => item.id === milestoneId);
+    const dragged = stampedMilestones.find(item => item.id === milestoneId);
+    const original = before.find(item => item.id === milestoneId);
+    if (dragged && original && !simulationMode) {
+      if (describeMilestoneChanges(original, { startDate: dragged.startDate, endDate: dragged.endDate }).length > 0) {
+        queueDiscordUpdate(get, milestoneId, original);
+      }
+    }
     const cascadedIds = Object.keys(cascadeInfo);
     if (cascadedIds.length > 0 && m) {
       const names = cascadedIds
@@ -1740,6 +2036,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     });
 
     if (blockerData.tag === '블로커 발생') {
+      notifyDiscord(get, { event: 'blocker', milestoneId, blockerId: newBlocker.id });
       get().addNotification({
         type: 'blocker',
         milestoneId,
@@ -1868,6 +2165,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   setSyncServerUrl: (url: string, apiToken?: string) => {
     const normalized = reconnectSyncServer(url, apiToken);
     const { integrationSettings, currentProject } = get();
+    const reconnectProject = currentProject?.sync?.serverId === LOCAL_SERVER_ID ? currentProject : null;
     const updatedSettings: IntegrationSettings = {
       ...integrationSettings,
       syncNetwork: {
@@ -1879,6 +2177,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     };
     localStorage.setItem(STORAGE_KEY_INTEGRATIONS, JSON.stringify(updatedSettings));
     set({ syncServerUrl: normalized, integrationSettings: updatedSettings });
+    // The bundled server's address or token changed: reopen the open project's room with the new values.
+    if (reconnectProject) connectProjectRoom(get, reconnectProject);
     void pushConfigToSyncBridge(updatedSettings, currentProject);
   },
 

@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { AVATAR_COLORS, ROLE_PRESETS } from '../../types/milestone';
 import { User, Sparkles, ArrowRight } from 'lucide-react';
+import { ColorPicker } from '../common/ColorPicker';
+import { Avatar } from '../common/Avatar';
+import { AvatarUploadButton } from '../common/AvatarUploadButton';
 
 export const ProfileSetupScreen: React.FC = () => {
   const { saveProfile } = useMilestoneStore();
@@ -10,13 +13,14 @@ export const ProfileSetupScreen: React.FC = () => {
   const [role, setRole] = useState(ROLE_PRESETS[0]);
   const [customRole, setCustomRole] = useState('');
   const [selectedColor, setSelectedColor] = useState(AVATAR_COLORS[0]);
+  const [avatar, setAvatar] = useState<string | undefined>(undefined);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!nickname.trim()) return;
 
     const finalRole = role === '직접 입력' ? customRole.trim() || '멤버' : role;
-    saveProfile(nickname.trim(), finalRole, selectedColor);
+    saveProfile(nickname.trim(), finalRole, selectedColor, avatar);
   };
 
   return (
@@ -38,12 +42,23 @@ export const ProfileSetupScreen: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-5">
           {/* Avatar Preview */}
           <div className="flex flex-col items-center gap-2 pt-1">
-            <div
-              className={`w-16 h-16 rounded-2xl flex items-center justify-center text-xl font-bold shadow-md transition-all ${selectedColor}`}
-            >
-              {nickname.trim() ? nickname.trim().slice(0, 2) : <User className="w-8 h-8 opacity-80" />}
-            </div>
-            <span className="text-[11px] font-semibold text-slate-400">아바타 미리보기</span>
+            {nickname.trim() || avatar ? (
+              <Avatar
+                name={nickname.trim()}
+                color={selectedColor}
+                image={avatar}
+                initialLength={2}
+                className="w-16 h-16 rounded-2xl text-xl shadow-md"
+              />
+            ) : (
+              <div
+                className="w-16 h-16 rounded-2xl flex items-center justify-center shadow-md"
+                style={{ backgroundColor: selectedColor, color: '#ffffff' }}
+              >
+                <User className="w-8 h-8 opacity-80" />
+              </div>
+            )}
+            <AvatarUploadButton avatar={avatar} onChange={setAvatar} />
           </div>
 
           {/* Nickname Input */}
@@ -95,21 +110,7 @@ export const ProfileSetupScreen: React.FC = () => {
             <label className="block text-xs font-semibold text-slate-700 mb-2">
               대표 테마 색상
             </label>
-            <div className="flex flex-wrap gap-2 justify-center">
-              {AVATAR_COLORS.map(colorClass => {
-                const isSelected = selectedColor === colorClass;
-                return (
-                  <button
-                    key={colorClass}
-                    type="button"
-                    onClick={() => setSelectedColor(colorClass)}
-                    className={`w-7 h-7 rounded-xl transition-all ${colorClass} ${
-                      isSelected ? 'ring-2 ring-indigo-500 ring-offset-2 scale-110 shadow-sm' : 'hover:scale-105'
-                    }`}
-                  />
-                );
-              })}
-            </div>
+            <ColorPicker value={selectedColor} onChange={setSelectedColor} />
           </div>
 
           {/* Submit Button */}

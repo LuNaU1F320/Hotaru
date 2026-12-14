@@ -2,7 +2,7 @@ export type SyncProbeResult =
   | { ok: true }
   | { ok: false; reason: 'invalid_url' | 'unreachable' | 'unauthorized' | 'forbidden' | 'error'; message: string };
 
-function toHttpBase(wsUrl: string): string | null {
+export function toHttpBase(wsUrl: string): string | null {
   const trimmed = wsUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return null;
   const withScheme = /^(wss?|https?):\/\//i.test(trimmed) ? trimmed : `ws://${trimmed}`;
@@ -14,7 +14,7 @@ function toHttpBase(wsUrl: string): string | null {
   }
 }
 
-async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = 6000): Promise<Response> {
+export async function fetchWithTimeout(input: string, init: RequestInit, timeoutMs = 6000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

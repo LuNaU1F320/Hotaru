@@ -64,7 +64,8 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(12);
+    expect(tools.tools).toHaveLength(14);
+    expect(tools.tools.map((t) => t.name)).toEqual(expect.arrayContaining(['send_discord_notification', 'set_task_notification']));
 
     await stdioClient.callTool({
       name: 'create_milestone',
@@ -249,7 +250,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(12);
+    expect(httpTools.tools).toHaveLength(14);
 
     const reorderFull: any = await httpClient.callTool({
       name: 'reorder_milestones',

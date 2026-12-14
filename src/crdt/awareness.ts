@@ -5,7 +5,7 @@ let localUser: UserProfile = {
   id: 'u-default',
   nickname: '사용자',
   role: '멤버',
-  color: 'bg-indigo-600 text-white',
+  color: '#4f46e5',
   createdAt: new Date().toISOString()
 };
 
@@ -14,7 +14,8 @@ export function setCurrentUserProfile(profile: UserProfile): void {
   getAwareness().setLocalStateField('user', {
     name: profile.nickname,
     role: profile.role,
-    color: profile.color
+    color: profile.color,
+    avatar: profile.avatar
   });
 }
 
@@ -30,7 +31,8 @@ export function initAwareness(): void {
     user: {
       name: localUser.nickname,
       role: localUser.role,
-      color: localUser.color
+      color: localUser.color,
+      avatar: localUser.avatar
     },
     milestoneId: null
   });

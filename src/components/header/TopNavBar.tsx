@@ -3,6 +3,7 @@ import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { useUpdaterStore } from '../../store/useUpdaterStore';
 import { getTodayStr, diffDays } from '../../engine/dateUtils';
 import { NotificationCenter } from './NotificationCenter';
+import { Avatar } from '../common/Avatar';
 import { useUndoShortcuts } from './useUndoShortcuts';
 import {
   ArrowLeft,
@@ -81,7 +82,8 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
       user: {
         name: userProfile?.nickname || '나',
         role: userProfile?.role || 'Lead',
-        color: userProfile?.color || 'bg-indigo-600 text-white'
+        color: userProfile?.color || '#4f46e5',
+        avatar: userProfile?.avatar
       },
       milestoneId: null
     }
@@ -278,15 +280,14 @@ export const TopNavBar: React.FC<TopNavBarProps> = ({ onOpenAddModal, onOpenProj
             {/* Online Avatars */}
             <div className="flex items-center -space-x-1.5 mx-1" title="현재 접속 중인 사용자">
               {onlineUsers.slice(0, 3).map((editor, idx) => (
-                <div
+                <Avatar
                   key={editor.clientId || idx}
-                  className={`w-7 h-7 rounded-full border-2 border-white flex items-center justify-center text-[10px] font-bold shadow-2xs ${
-                    editor.user.color || 'bg-indigo-600 text-white'
-                  }`}
+                  name={editor.user.name}
+                  color={editor.user.color}
+                  image={editor.user.avatar}
+                  className="w-7 h-7 rounded-full border-2 border-white text-[10px] shadow-2xs"
                   title={`${editor.user.name} (${editor.user.role})`}
-                >
-                  {editor.user.name.slice(0, 1)}
-                </div>
+                />
               ))}
             </div>
 

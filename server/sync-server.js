@@ -11,6 +11,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import syncRuntimeDeps from './sync-runtime-deps.cjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -40,6 +41,16 @@ import {
   syncGitHubOnServer
 } from './hotaru-core.mjs';
 import { registerHotaruMcpTools } from '../mcp/mcp-tools.mjs';
+import {
+  DISCORD_EVENTS,
+  DiscordSender,
+  buildDiscordPayload,
+  decideNotify,
+  defaultDiscordConfig,
+  isValidWebhookUrl,
+  normalizeDiscordConfig,
+  sanitizeText
+} from './discord-notify.mjs';
 import { readMilestones, writeMilestones } from './milestone-ydoc.mjs';
 
 const { Y, WebSocket, wsUtils } = syncRuntimeDeps;
@@ -70,6 +81,20 @@ const HOST = process.env.HOST || '127.0.0.1';
 // milestones use hotaru-v2, so they cannot overwrite v3 data; v2 data is migrated once (see bindState).
 const ROOM_NAME = process.env.HOTARU_ROOM || process.env.HORIZON_ROOM || 'hotaru-v3';
 const LEGACY_ROOM_NAME = 'hotaru-v2';
+const ROOM_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
+// REST and MCP calls act on one room (= one project). The room comes from `?room=` or the
+// `X-Hotaru-Room` header and falls back to ROOM_NAME so older clients keep working.
+const roomContext = new AsyncLocalStorage();
+function currentRoom() {
+  return roomContext.getStore() || ROOM_NAME;
+}
+function resolveRequestRoom(req, url) {
+  const raw = (url && url.searchParams.get('room')) || req.headers['x-hotaru-room'] || '';
+  const room = String(Array.isArray(raw) ? raw[0] : raw).trim();
+  if (!room) return ROOM_NAME;
+  if (!ROOM_NAME_PATTERN.test(room)) throw new Error('유효하지 않은 room 이름입니다.');
+  return room;
+}
 const DATA_DIR = resolveDefaultDataDir();
 const SECRETS_FILE = path.join(DATA_DIR, 'secrets.local.json');
 const TOKEN_FILE = path.join(DATA_DIR, 'sync-api-token.txt');
@@ -118,6 +143,42 @@ function getSnapshotPath(docName) {
   return path.join(DATA_DIR, `${safe}.snapshot.json`);
 }
 
+/** Project metadata a client stored in the room (name, description, target date, members). */
+function readRoomMeta(ydoc) {
+  const meta = {};
+  ydoc.getMap('meta').forEach((value, key) => {
+    if (typeof value === 'string' && value.length <= 20000) meta[key] = value;
+  });
+  return meta;
+}
+
+function listProjectRooms() {
+  const rooms = [];
+  for (const file of fs.readdirSync(DATA_DIR)) {
+    if (!file.endsWith('.snapshot.json')) continue;
+    const room = file.slice(0, -'.snapshot.json'.length);
+    if (room === LEGACY_ROOM_NAME || !ROOM_NAME_PATTERN.test(room)) continue;
+    try {
+      const snap = JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8'));
+      const meta = snap.meta || {};
+      let memberCount = 0;
+      try {
+        memberCount = JSON.parse(meta.members || '[]').length;
+      } catch {}
+      rooms.push({
+        room,
+        name: meta.name || (room === ROOM_NAME ? loadIntegrationSecrets().projectName : room),
+        description: meta.description || '',
+        targetLaunchDate: meta.targetLaunchDate || '',
+        memberCount,
+        milestoneCount: Array.isArray(snap.milestones) ? snap.milestones.length : 0,
+        updatedAt: snap.updatedAt || ''
+      });
+    } catch {}
+  }
+  return rooms.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
 function persistYDoc(docName, ydoc) {
   try {
     const update = Y.encodeStateAsUpdate(ydoc);
@@ -125,7 +186,7 @@ function persistYDoc(docName, ydoc) {
     const milestones = sortMilestones(readMilestones(Y, ydoc.getMap('milestones')));
     fs.writeFileSync(
       getSnapshotPath(docName),
-      JSON.stringify({ room: docName, updatedAt: new Date().toISOString(), milestones }, null, 2)
+      JSON.stringify({ room: docName, updatedAt: new Date().toISOString(), meta: readRoomMeta(ydoc), milestones }, null, 2)
     );
   } catch (err) {
     console.error('[Hotaru Sync] Persistence error:', err.message);
@@ -190,16 +251,16 @@ function sortMilestones(arr) {
   return sortByGanttOrder(arr);
 }
 
-function getLiveDoc(room = ROOM_NAME) {
+function getLiveDoc(room = currentRoom()) {
   return wsUtils.getYDoc(room, true);
 }
 
-function getMilestones(room = ROOM_NAME) {
+function getMilestones(room = currentRoom()) {
   const doc = getLiveDoc(room);
   return sortMilestones(readMilestones(Y, doc.getMap('milestones')));
 }
 
-function replaceMilestonesInDoc(milestones, room = ROOM_NAME) {
+function replaceMilestonesInDoc(milestones, room = currentRoom()) {
   const doc = getLiveDoc(room);
   const yMap = doc.getMap('milestones');
   // Only fields that differ from the shared state are written, so concurrent edits elsewhere survive.
@@ -246,6 +307,96 @@ function saveIntegrationSecrets(patch) {
   return next;
 }
 
+// --- Discord notifications (one config per room/project; the webhook URL stays in this file) ---
+const DISCORD_FILE = path.join(DATA_DIR, 'discord.local.json');
+// Lets a test (or the host) point the sender at a local mock instead of discord.com.
+const DISCORD_EXTRA_URL_PREFIX = process.env.HOTARU_DISCORD_URL_PREFIX || '';
+const DISCORD_COALESCE_MS = Number(process.env.HOTARU_DISCORD_COALESCE_MS || 4000);
+const discordSender = new DiscordSender({
+  minIntervalMs: Number(process.env.HOTARU_DISCORD_MIN_INTERVAL_MS || 2200)
+});
+const pendingDiscordUpdates = new Map();
+
+function readDiscordFile() {
+  try {
+    return JSON.parse(fs.readFileSync(DISCORD_FILE, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function loadDiscordConfig(room) {
+  return normalizeDiscordConfig(readDiscordFile()[room]);
+}
+
+function saveDiscordConfig(room, config) {
+  const all = readDiscordFile();
+  all[room] = config;
+  fs.writeFileSync(DISCORD_FILE, JSON.stringify(all, null, 2), { mode: 0o600 });
+}
+
+function describeDiscordConfig(room) {
+  const config = loadDiscordConfig(room);
+  return {
+    enabled: config.enabled,
+    webhookConfigured: Boolean(config.webhookUrl),
+    notifyCreate: config.notifyCreate,
+    notifyUpdate: config.notifyUpdate,
+    notifyBlocker: config.notifyBlocker,
+    lastStatus: discordSender.lastStatus.get(room) || null
+  };
+}
+
+function discordProjectName(room) {
+  return readRoomMeta(getLiveDoc(room)).name || loadIntegrationSecrets().projectName;
+}
+
+function deliverDiscord(room, event, milestoneId, { actor, changes, blockerId, note, source, force }) {
+  const config = loadDiscordConfig(room);
+  const milestone = getMilestones(room).find(m => m.id === milestoneId);
+  if (!milestone) throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다.`);
+  const decision = force
+    ? config.enabled && config.webhookUrl ? { send: true } : { send: false, reason: 'disabled' }
+    : decideNotify(config, event, milestone);
+  if (!decision.send) return { queued: false, reason: decision.reason };
+
+  let blocker;
+  if (event === 'blocker') {
+    const list = milestone.blockers || [];
+    blocker = list.find(b => b.id === blockerId) || list.find(b => b.tag === '블로커 발생' && !b.resolved) || list[0];
+  }
+  const payload = buildDiscordPayload(event, milestone, {
+    projectName: discordProjectName(room),
+    actor,
+    changes,
+    blocker,
+    note,
+    source
+  });
+  discordSender.enqueue(config.webhookUrl, payload, room);
+  return { queued: true };
+}
+
+/** Edits of one task within a few seconds become a single message. */
+function queueDiscordUpdate(room, milestoneId, { actor, changes }) {
+  const key = `${room}|${milestoneId}`;
+  let entry = pendingDiscordUpdates.get(key);
+  if (!entry) {
+    entry = { changes: [], actor: '', timer: null };
+    pendingDiscordUpdates.set(key, entry);
+  }
+  for (const change of changes) if (!entry.changes.includes(change)) entry.changes.push(change);
+  if (actor) entry.actor = actor;
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    pendingDiscordUpdates.delete(key);
+    try {
+      deliverDiscord(room, 'update', milestoneId, { actor: entry.actor, changes: entry.changes, source: 'app' });
+    } catch {}
+  }, DISCORD_COALESCE_MS);
+  entry.timer.unref?.();
+}
+
 // --- Cached Notion Preview Gate State ---
 let lastNotionPreview = null;
 
@@ -259,6 +410,99 @@ const backend = {
     return loadIntegrationSecrets().currentUserName || '';
   },
 
+  async getDiscordConfig() {
+    return describeDiscordConfig(currentRoom());
+  },
+
+  async saveDiscordConfig(input = {}) {
+    const room = currentRoom();
+    const current = loadDiscordConfig(room);
+    const next = { ...current };
+    if (typeof input.enabled === 'boolean') next.enabled = input.enabled;
+    for (const key of ['notifyCreate', 'notifyUpdate', 'notifyBlocker']) {
+      if (typeof input[key] === 'boolean') next[key] = input[key];
+    }
+    if (typeof input.webhookUrl === 'string') {
+      const url = input.webhookUrl.trim();
+      if (url && !isValidWebhookUrl(url, DISCORD_EXTRA_URL_PREFIX)) {
+        throw new Error('디스코드 웹훅 주소 형식이 올바르지 않습니다. https://discord.com/api/webhooks/... 형식이어야 합니다.');
+      }
+      next.webhookUrl = url;
+    }
+    if (next.enabled && !next.webhookUrl) {
+      throw new Error('웹훅 주소를 입력해야 디스코드 알림을 켤 수 있습니다.');
+    }
+    saveDiscordConfig(room, next);
+    return describeDiscordConfig(room);
+  },
+
+  async testDiscord() {
+    const room = currentRoom();
+    const config = loadDiscordConfig(room);
+    if (!config.webhookUrl) throw new Error('웹훅 주소가 설정되지 않았습니다.');
+    discordSender.enqueue(
+      config.webhookUrl,
+      {
+        username: 'Hotaru',
+        allowed_mentions: { parse: [] },
+        embeds: [{ title: '연결 테스트', description: `${sanitizeText(discordProjectName(room), 80)} 프로젝트의 디스코드 알림이 연결되었습니다.`, color: 0x059669 }]
+      },
+      room
+    );
+    return { queued: true };
+  },
+
+  /** Asks for a notification. The server applies the master switch, project defaults and the task setting. */
+  async notifyDiscord({ event, milestoneId, actor, changes, blockerId, note, source = 'app', force = false } = {}) {
+    if (!DISCORD_EVENTS.includes(event)) throw new Error('event는 create, update, blocker 중 하나여야 합니다.');
+    if (typeof milestoneId !== 'string' || !milestoneId) throw new Error('milestoneId가 필요합니다.');
+    const room = currentRoom();
+    const safeActor = sanitizeText(actor || '', 60);
+    const safeChanges = (Array.isArray(changes) ? changes : []).slice(0, 10).map(c => sanitizeText(c, 200)).filter(Boolean);
+    if (event === 'update' && source === 'app' && !note) {
+      const config = loadDiscordConfig(room);
+      const milestone = getMilestones(room).find(m => m.id === milestoneId);
+      if (!milestone) throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다.`);
+      const decision = force ? { send: config.enabled && Boolean(config.webhookUrl) } : decideNotify(config, 'update', milestone);
+      if (!decision.send) return { queued: false, reason: decision.reason || 'disabled' };
+      queueDiscordUpdate(room, milestoneId, { actor: safeActor, changes: safeChanges });
+      return { queued: true, coalesced: true };
+    }
+    return deliverDiscord(room, event, milestoneId, {
+      actor: safeActor,
+      changes: safeChanges,
+      blockerId: typeof blockerId === 'string' ? blockerId : undefined,
+      note: note ? sanitizeText(note, 500) : undefined,
+      source: source === 'mcp' ? 'mcp' : 'app',
+      force: Boolean(force)
+    });
+  },
+
+  /** Per-task override for update/blocker notifications: 'on', 'off', or 'follow' (project default). */
+  async setTaskNotification({ milestoneId, update, blocker } = {}) {
+    const toValue = (mode) => (mode === 'on' ? true : mode === 'off' ? false : undefined);
+    for (const mode of [update, blocker]) {
+      if (mode !== undefined && !['on', 'off', 'follow'].includes(mode)) {
+        throw new Error("알림 설정은 'on', 'off', 'follow' 중 하나여야 합니다.");
+      }
+    }
+    const milestone = getMilestones().find(m => m.id === milestoneId);
+    if (!milestone) throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다.`);
+    const next = { ...(milestone.discordNotify || {}) };
+    if (update !== undefined) {
+      const v = toValue(update);
+      if (v === undefined) delete next.update;
+      else next.update = v;
+    }
+    if (blocker !== undefined) {
+      const v = toValue(blocker);
+      if (v === undefined) delete next.blocker;
+      else next.blocker = v;
+    }
+    const { milestone: saved } = await backend.updateMilestone(milestoneId, { discordNotify: next });
+    return saved;
+  },
+
   async setPlanDocSnapshot(milestoneId, path, snapshot) {
     const map = getLiveDoc().getMap('planDocs');
     const key = `${milestoneId}|${path}`;
@@ -269,7 +513,8 @@ const backend = {
   async getBriefingMarkdown() {
     const cfg = loadIntegrationSecrets();
     const milestones = getMilestones();
-    return generateProjectBriefingMarkdown(cfg.projectName, milestones, cfg.targetLaunchDate || undefined);
+    const meta = readRoomMeta(getLiveDoc());
+    return generateProjectBriefingMarkdown(meta.name || cfg.projectName, milestones, meta.targetLaunchDate || cfg.targetLaunchDate || undefined);
   },
 
   async createMilestone(input) {
@@ -726,8 +971,52 @@ function tokenMatches(candidate) {
  * HTTP requests must use `Authorization: Bearer <token>`.
  * The `?token=` query form is accepted only for WebSocket upgrades, because browsers cannot set headers there.
  */
+// Requests that arrive through a tunnel/reverse proxy (Cloudflare Tunnel) reach a loopback-bound server
+// as local connections, so a missing token must not turn into open access for them.
+function isProxiedRequest(req) {
+  return Boolean(req.headers['cf-connecting-ip'] || req.headers['cf-ray'] || req.headers['x-forwarded-for']);
+}
+
+const AUTH_FAIL_LIMIT = 20;
+const AUTH_FAIL_WINDOW_MS = 60_000;
+const authFailures = new Map();
+
+function clientKey(req) {
+  const remote = req.socket?.remoteAddress || '';
+  const forwarded = req.headers['cf-connecting-ip'];
+  return isLoopbackAddress(remote) && forwarded ? String(forwarded) : remote;
+}
+
+function isLoopbackAddress(address) {
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
+
+function isAuthRateLimited(req) {
+  const entry = authFailures.get(clientKey(req));
+  if (!entry) return false;
+  if (Date.now() > entry.resetAt) {
+    authFailures.delete(clientKey(req));
+    return false;
+  }
+  return entry.count >= AUTH_FAIL_LIMIT;
+}
+
+function recordAuthFailure(req) {
+  const key = clientKey(req);
+  const now = Date.now();
+  const entry = authFailures.get(key);
+  if (!entry || now > entry.resetAt) {
+    authFailures.set(key, { count: 1, resetAt: now + AUTH_FAIL_WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+  if (authFailures.size > 1000) {
+    for (const [k, v] of authFailures) if (now > v.resetAt) authFailures.delete(k);
+  }
+}
+
 function isAuthorized(req, { allowQueryToken = false } = {}) {
-  if (!SYNC_API_TOKEN) return true;
+  if (!SYNC_API_TOKEN) return !isProxiedRequest(req);
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ') && tokenMatches(auth.slice('Bearer '.length).trim())) return true;
   if (allowQueryToken) {
@@ -749,7 +1038,7 @@ function applyCorsHeaders(req, res) {
   if (!origin || !ALLOWED_ORIGINS.has(origin)) return;
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, X-Hotaru-Room');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
 }
 
@@ -767,31 +1056,38 @@ async function readJsonBody(req) {
 
 // --- Streamable HTTP MCP Session Store ---
 const mcpTransports = new Map();
+// The room a session was opened for; later requests of the session keep acting on it.
+const mcpSessionRooms = new Map();
 
 async function handleMcpRequest(req, res) {
   const sessionId = req.headers['mcp-session-id'];
   if (sessionId && mcpTransports.has(sessionId)) {
     const transport = mcpTransports.get(sessionId);
     const body = req.method === 'POST' ? await readJsonBody(req) : undefined;
-    await transport.handleRequest(req, res, body);
+    await roomContext.run(mcpSessionRooms.get(sessionId) || ROOM_NAME, () => transport.handleRequest(req, res, body));
     return;
   }
 
   if (req.method === 'POST') {
     const body = await readJsonBody(req);
+    const sessionRoom = currentRoom();
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sid) => {
         mcpTransports.set(sid, transport);
+        mcpSessionRooms.set(sid, sessionRoom);
       }
     });
     transport.onclose = () => {
-      if (transport.sessionId) mcpTransports.delete(transport.sessionId);
+      if (transport.sessionId) {
+        mcpTransports.delete(transport.sessionId);
+        mcpSessionRooms.delete(transport.sessionId);
+      }
     };
     const mcpServer = new McpServer({ name: 'hotaru-mcp', version: '1.0.0' });
     registerHotaruMcpTools(mcpServer, backend);
     await mcpServer.connect(transport);
-    await transport.handleRequest(req, res, body);
+    await roomContext.run(sessionRoom, () => transport.handleRequest(req, res, body));
     return;
   }
 
@@ -825,15 +1121,45 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (pathname.startsWith('/api/') || pathname === '/mcp') {
+    if (isAuthRateLimited(req)) {
+      return sendJson(res, 429, { error: '인증 실패가 너무 많습니다. 잠시 후 다시 시도하세요.' });
+    }
     if (!isAuthorized(req)) {
+      recordAuthFailure(req);
       return sendJson(res, 401, { error: 'Bearer SYNC_API_TOKEN 인증이 필요합니다.' });
     }
   }
 
   try {
+    roomContext.enterWith(resolveRequestRoom(req, url));
+
+    if (pathname === '/api/projects' && req.method === 'GET') {
+      return sendJson(res, 200, { defaultRoom: ROOM_NAME, projects: listProjectRooms() });
+    }
+
     if (pathname === '/mcp') {
       await handleMcpRequest(req, res);
       return;
+    }
+
+    if (pathname === '/api/discord/config' && req.method === 'GET') {
+      return sendJson(res, 200, await backend.getDiscordConfig());
+    }
+
+    if (pathname === '/api/discord/config' && req.method === 'POST') {
+      return sendJson(res, 200, await backend.saveDiscordConfig(await readJsonBody(req)));
+    }
+
+    if (pathname === '/api/discord/test' && req.method === 'POST') {
+      return sendJson(res, 200, await backend.testDiscord());
+    }
+
+    if (pathname === '/api/discord/notify' && req.method === 'POST') {
+      return sendJson(res, 200, await backend.notifyDiscord(await readJsonBody(req)));
+    }
+
+    if (pathname === '/api/discord/task-setting' && req.method === 'POST') {
+      return sendJson(res, 200, { milestone: await backend.setTaskNotification(await readJsonBody(req)) });
     }
 
     if (pathname === '/api/briefing' && req.method === 'GET') {
@@ -975,7 +1301,13 @@ server.on('upgrade', (request, socket, head) => {
     socket.destroy();
     return;
   }
+  if (isAuthRateLimited(request)) {
+    socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   if (!isAuthorized(request, { allowQueryToken: true })) {
+    recordAuthFailure(request);
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
     return;

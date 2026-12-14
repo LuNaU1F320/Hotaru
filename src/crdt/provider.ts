@@ -1,14 +1,15 @@
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
-import { ydoc } from './ydoc';
+import type { Doc } from 'yjs';
+import { replaceYDoc, ydoc } from './ydoc';
 
-// v3: field-level milestone storage (server/milestone-ydoc.mjs). Also names the IndexedDB cache.
-const ROOM_NAME = 'hotaru-v3';
 const DEFAULT_SERVER_URL = 'ws://localhost:38124';
 const STORAGE_KEY_SYNC_URL = 'hotaru_sync_url';
 const STORAGE_KEY_SYNC_TOKEN = 'hotaru_sync_api_token';
 
-function normalizeWsUrl(raw: string): string {
+export type SyncStatus = 'connected' | 'connecting' | 'disconnected';
+
+export function normalizeWsUrl(raw: string): string {
   const trimmed = (raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) return DEFAULT_SERVER_URL;
   if (trimmed.startsWith('http://')) return trimmed.replace(/^http:\/\//, 'ws://');
@@ -19,6 +20,7 @@ function normalizeWsUrl(raw: string): string {
   return trimmed;
 }
 
+/** URL of the server bundled with this app (the "이 PC" server). */
 export function getCurrentSyncUrl(): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -47,49 +49,101 @@ export function getSyncHttpBaseUrl(wsUrl?: string): string {
     .replace(/^ws:\/\//, 'http://');
 }
 
-function buildProviderOptions(apiToken?: string) {
-  const token = apiToken !== undefined ? apiToken.trim() : getStoredSyncToken();
-  return token ? { connect: true, params: { token } } : { connect: true };
+export interface ActivateRoomOptions {
+  room: string;
+  /** Without a server URL the doc stays local (no network). */
+  serverUrl?: string;
+  token?: string;
+  /** Cache the room in IndexedDB so it opens instantly and survives offline. */
+  persist?: boolean;
 }
 
-/**
- * IndexedDB local offline-first persistence
- */
-export const indexeddbProvider = new IndexeddbPersistence(ROOM_NAME, ydoc);
+let indexeddbProvider: IndexeddbPersistence | null = null;
+let websocketProvider: WebsocketProvider | null = null;
+let activeRoom: string | null = null;
 
-/**
- * Local & network synchronization provider (WebSocket)
- */
-export let websocketProvider = new WebsocketProvider(
-  getCurrentSyncUrl(),
-  ROOM_NAME,
-  ydoc,
-  buildProviderOptions()
-);
-
-export let awareness = websocketProvider.awareness;
-
-export function getAwareness() {
-  return websocketProvider.awareness;
-}
-
-const statusCallbacks = new Set<(status: 'connected' | 'connecting' | 'disconnected') => void>();
+const statusCallbacks = new Set<(status: SyncStatus) => void>();
 const awarenessCallbacks = new Set<() => void>();
+const docReplacedCallbacks = new Set<() => void>();
+const syncedCallbacks = new Set<(room: string) => void>();
 
-function attachProviderListeners(provider: WebsocketProvider) {
-  provider.on('status', (event: { status: 'connected' | 'connecting' | 'disconnected' }) => {
+function attachProviderListeners(provider: WebsocketProvider, room: string) {
+  provider.on('status', (event: { status: SyncStatus }) => {
+    if (provider !== websocketProvider) return;
     statusCallbacks.forEach(cb => cb(event.status));
   });
+  provider.on('sync', (isSynced: boolean) => {
+    if (provider !== websocketProvider || !isSynced) return;
+    syncedCallbacks.forEach(cb => cb(room));
+  });
   provider.awareness.on('change', () => {
+    if (provider !== websocketProvider) return;
     awarenessCallbacks.forEach(cb => cb());
   });
 }
 
-attachProviderListeners(websocketProvider);
+function teardownRoom(): void {
+  const oldDoc: Doc = ydoc;
+  try {
+    websocketProvider?.disconnect();
+    websocketProvider?.destroy();
+  } catch {}
+  try {
+    void indexeddbProvider?.destroy();
+  } catch {}
+  websocketProvider = null;
+  indexeddbProvider = null;
+  activeRoom = null;
+  oldDoc.destroy();
+}
 
-export function onSyncStatusChange(
-  callback: (status: 'connected' | 'connecting' | 'disconnected') => void
-): void {
+/**
+ * Opens a project room: replaces the shared doc with a fresh one, then connects it to the server
+ * (when `serverUrl` is given) and caches it in IndexedDB. Local state such as awareness is not carried over.
+ */
+export function activateRoom(options: ActivateRoomOptions): void {
+  teardownRoom();
+  replaceYDoc();
+
+  const serverUrl = options.serverUrl ? normalizeWsUrl(options.serverUrl) : DEFAULT_SERVER_URL;
+  const token = (options.token || '').trim();
+  activeRoom = options.room;
+
+  if (options.persist !== false) {
+    indexeddbProvider = new IndexeddbPersistence(options.room, ydoc);
+  }
+  const provider = new WebsocketProvider(serverUrl, options.room, ydoc, {
+    connect: Boolean(options.serverUrl),
+    ...(token ? { params: { token } } : {})
+  });
+  websocketProvider = provider;
+  attachProviderListeners(provider, options.room);
+
+  statusCallbacks.forEach(cb => cb(options.serverUrl ? 'connecting' : 'disconnected'));
+  docReplacedCallbacks.forEach(cb => cb());
+}
+
+/** Closes the open room and leaves an empty, unconnected doc behind. */
+export function deactivateRoom(): void {
+  teardownRoom();
+  replaceYDoc();
+  const provider = new WebsocketProvider(DEFAULT_SERVER_URL, 'hotaru-idle', ydoc, { connect: false });
+  websocketProvider = provider;
+  attachProviderListeners(provider, 'hotaru-idle');
+  statusCallbacks.forEach(cb => cb('disconnected'));
+  docReplacedCallbacks.forEach(cb => cb());
+}
+
+export function getActiveRoom(): string | null {
+  return activeRoom;
+}
+
+export function getAwareness() {
+  if (!websocketProvider) deactivateRoom();
+  return websocketProvider!.awareness;
+}
+
+export function onSyncStatusChange(callback: (status: SyncStatus) => void): void {
   statusCallbacks.add(callback);
 }
 
@@ -97,6 +151,17 @@ export function onAwarenessChange(callback: () => void): void {
   awarenessCallbacks.add(callback);
 }
 
+/** Fires after `activateRoom` / `deactivateRoom` swapped the doc; observers must be attached again. */
+export function onDocReplaced(callback: () => void): void {
+  docReplacedCallbacks.add(callback);
+}
+
+/** Fires whenever the open room finished its initial sync with the server. */
+export function onRoomSynced(callback: (room: string) => void): void {
+  syncedCallbacks.add(callback);
+}
+
+/** Remembers the URL and token of the server bundled with this app. Reconnecting is up to the caller. */
 export function reconnectSyncServer(newUrl: string, apiToken?: string): string {
   const normalized = normalizeWsUrl(newUrl);
   try {
@@ -107,26 +172,5 @@ export function reconnectSyncServer(newUrl: string, apiToken?: string): string {
       }
     }
   } catch {}
-
-  const localState = websocketProvider.awareness.getLocalState();
-  try {
-    websocketProvider.disconnect();
-    websocketProvider.destroy();
-  } catch {}
-
-  statusCallbacks.forEach(cb => cb('connecting'));
-
-  websocketProvider = new WebsocketProvider(
-    normalized,
-    ROOM_NAME,
-    ydoc,
-    buildProviderOptions(apiToken)
-  );
-  awareness = websocketProvider.awareness;
-  if (localState) {
-    websocketProvider.awareness.setLocalState(localState);
-  }
-  attachProviderListeners(websocketProvider);
-
   return normalized;
 }

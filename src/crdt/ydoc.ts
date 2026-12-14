@@ -3,21 +3,35 @@ import { Milestone, PlanDocSnapshot } from '../types/milestone';
 import { readMilestones, writeMilestones } from '../../server/milestone-ydoc.mjs';
 
 /**
- * Singleton Y.Doc instance for CRDT collaborative state
+ * Y.Doc of the room (project) that is currently open. A new doc is created every time a project is
+ * opened (see crdt/provider.ts `activateRoom`), so the exports below are live bindings: always read
+ * them at call time instead of caching them.
  */
-export const ydoc = new Y.Doc();
+export let ydoc = new Y.Doc();
 
 /**
  * Y.Map holding all milestones keyed by milestone.id. Each value is a Y.Map of the milestone's
  * fields (see server/milestone-ydoc.mjs); go through readYMilestones / writeYMilestones.
  */
-export const yMilestonesMap = ydoc.getMap<unknown>('milestones');
+export let yMilestonesMap = ydoc.getMap<unknown>('milestones');
 
 /**
  * Y.Map holding shared plan markdown bodies, kept apart from milestones so
  * milestone edits never resend large documents. Keyed by `${milestoneId}|${path}`.
  */
-export const yPlanDocsMap = ydoc.getMap<PlanDocSnapshot>('planDocs');
+export let yPlanDocsMap = ydoc.getMap<PlanDocSnapshot>('planDocs');
+
+/** Project metadata shared through the room (name, description, targetLaunchDate, members as JSON). */
+export let yMetaMap = ydoc.getMap<string>('meta');
+
+/** Replaces the active doc with a fresh one and returns it. The caller destroys the old doc. */
+export function replaceYDoc(): Y.Doc {
+  ydoc = new Y.Doc();
+  yMilestonesMap = ydoc.getMap<unknown>('milestones');
+  yPlanDocsMap = ydoc.getMap<PlanDocSnapshot>('planDocs');
+  yMetaMap = ydoc.getMap<string>('meta');
+  return ydoc;
+}
 
 export function readYMilestones(): Milestone[] {
   return readMilestones(Y, yMilestonesMap);

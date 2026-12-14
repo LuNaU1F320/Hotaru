@@ -465,6 +465,61 @@ export function registerHotaruMcpTools(server, backend) {
     }
   );
 
+  // 10. send_discord_notification
+  server.registerTool(
+    'send_discord_notification',
+    {
+      title: 'Send Discord Notification',
+      description: '마일스톤에 대한 디스코드 알림을 서버 웹훅으로 보냅니다. 서버의 디스코드 알림 스위치, 이벤트 설정, 태스크별 설정을 따르며 force=true일 때만 이벤트/태스크 설정을 무시합니다. 웹훅 주소는 서버에만 저장됩니다.',
+      inputSchema: {
+        milestoneId: z.string().describe('알림 대상 마일스톤 ID'),
+        event: z.enum(['create', 'update', 'blocker']).describe('알림 종류: 태스크 등록 / 수정 / 블로커 발생'),
+        note: z.string().max(500).optional().describe('메시지에 덧붙일 설명'),
+        changes: z.array(z.string().max(200)).max(10).optional().describe('update 알림에 표시할 변경 내용'),
+        blockerId: z.string().optional().describe('blocker 알림에서 표시할 블로커 ID (생략 시 가장 최근 미해결 블로커)'),
+        force: z.boolean().optional().default(false).describe('이벤트/태스크 설정을 무시하고 보냅니다 (마스터 스위치와 웹훅은 필요)')
+      }
+    },
+    async (args) => {
+      try {
+        const res = await backend.notifyDiscord(args);
+        if (!res.queued) {
+          const reasons = {
+            disabled: '이 프로젝트의 디스코드 알림이 꺼져 있거나 서버에 웹훅이 설정되지 않았습니다.',
+            event_off: '프로젝트 설정에서 이 종류의 알림이 꺼져 있습니다. (force=true로 무시할 수 있습니다)',
+            task_off: '이 태스크의 알림이 꺼져 있습니다. (force=true로 무시할 수 있습니다)'
+          };
+          return errResult(reasons[res.reason] || '알림을 보내지 않았습니다.');
+        }
+        return okResult(`디스코드 알림을 ${res.coalesced ? '대기열에 추가했습니다 (몇 초 안에 한 건으로 묶어 전송)' : '전송 대기열에 추가했습니다'}.`, res);
+      } catch (err) {
+        return errResult(`디스코드 알림 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 11. set_task_notification
+  server.registerTool(
+    'set_task_notification',
+    {
+      title: 'Set Task Discord Notification',
+      description: '태스크별 디스코드 알림 설정을 바꿉니다. on=이 태스크는 항상 알림, off=알림 없음, follow=프로젝트 기본값을 따름.',
+      inputSchema: {
+        milestoneId: z.string(),
+        update: z.enum(['on', 'off', 'follow']).optional().describe('태스크 수정 알림'),
+        blocker: z.enum(['on', 'off', 'follow']).optional().describe('블로커 발생 알림')
+      }
+    },
+    async (args) => {
+      try {
+        const milestone = await backend.setTaskNotification(args);
+        return okResult(`'${args.milestoneId}' 태스크의 알림 설정을 변경했습니다.`, { discordNotify: milestone.discordNotify || {} });
+      } catch (err) {
+        return errResult(`알림 설정 변경 실패: ${err.message}`);
+      }
+    }
+  );
+
   // 9. sync_notion
   server.registerTool(
     'sync_notion',

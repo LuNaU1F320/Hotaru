@@ -41,7 +41,12 @@ vi.mock('../../crdt/provider', () => ({
   getSyncHttpBaseUrl: () => 'http://127.0.0.1:1',
   getStoredSyncToken: () => '',
   reconnectSyncServer: () => '',
+  activateRoom: () => {},
+  deactivateRoom: () => {},
+  getActiveRoom: () => null,
   onAwarenessChange: () => {},
+  onDocReplaced: () => {},
+  onRoomSynced: () => {},
   onSyncStatusChange: () => {}
 }));
 

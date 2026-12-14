@@ -6,6 +6,8 @@ import { testNotionConnection } from '../../integrations/notionClient';
 import { generateProjectBriefingMarkdown } from '../../integrations/briefingFormatter';
 import { openExternalUrl } from '../../utils/externalLink';
 import { reconnectSyncServer } from '../../crdt/provider';
+import { NetworkSharePanel } from './NetworkSharePanel';
+import { DiscordSettingsSection } from '../modal/DiscordSettingsSection';
 import {
   BundledMcpInfo,
   SyncServerStatus,
@@ -26,6 +28,7 @@ import {
   RefreshCw,
   Eye,
   EyeOff,
+  Bell,
   Database,
   GitBranch,
   Network,
@@ -65,7 +68,7 @@ export const IntegrationsModal: React.FC = () => {
     currentProject
   } = useMilestoneStore();
 
-  const [activeTab, setActiveTab] = useState<'github' | 'notion' | 'tailscale'>('github');
+  const [activeTab, setActiveTab] = useState<'github' | 'notion' | 'discord' | 'tailscale'>('github');
 
   // GitHub Form State
   const [ghToken, setGhToken] = useState(integrationSettings.github.token);
@@ -100,6 +103,7 @@ export const IntegrationsModal: React.FC = () => {
   const [exposeToNetwork, setExposeToNetwork] = useState(
     integrationSettings.syncNetwork?.exposeToNetwork ?? false
   );
+  const [publicUrl, setPublicUrl] = useState(integrationSettings.syncNetwork?.publicUrl || '');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
   const [bundledSyncStatus, setBundledSyncStatus] = useState<SyncServerStatus | null>(null);
@@ -162,6 +166,16 @@ export const IntegrationsModal: React.FC = () => {
     .replace(/^ws:\/\//, 'http://')
     .replace(/\/+$/, '');
 
+  const localServerPort = (() => {
+    try {
+      return new URL(httpOrigin || 'http://127.0.0.1:38124').port || '38124';
+    } catch {
+      return '38124';
+    }
+  })();
+  // Each project is its own room on the server; the MCP clients below are pinned to the open project's room.
+  const mcpRoom = currentProject?.sync?.room || '';
+
   const mcpCommand = bundledMcpInfo?.nodeCommand || 'node';
   const mcpArgsPath =
     bundledMcpInfo?.mcpScriptPath || '<HOTARU_INSTALL_DIR>/resources/server/hotaru-mcp-server.cjs';
@@ -172,8 +186,13 @@ export const IntegrationsModal: React.FC = () => {
         'hotaru-tailscale-http': {
           type: 'streamable-http',
           url: `${httpOrigin || 'http://127.0.0.1:38124'}/mcp`,
-          ...(apiToken.trim()
-            ? { headers: { Authorization: `Bearer ${apiToken.trim()}` } }
+          ...(apiToken.trim() || mcpRoom
+            ? {
+                headers: {
+                  ...(apiToken.trim() ? { Authorization: `Bearer ${apiToken.trim()}` } : {}),
+                  ...(mcpRoom ? { 'X-Hotaru-Room': mcpRoom } : {})
+                }
+              }
             : {})
         },
         'hotaru-local': {
@@ -181,7 +200,8 @@ export const IntegrationsModal: React.FC = () => {
           args: [mcpArgsPath],
           env: {
             HOTARU_SERVER_URL: httpOrigin || 'http://127.0.0.1:38124',
-            ...(apiToken.trim() ? { HOTARU_API_TOKEN: apiToken.trim() } : {})
+            ...(apiToken.trim() ? { HOTARU_API_TOKEN: apiToken.trim() } : {}),
+            ...(mcpRoom ? { HOTARU_ROOM: mcpRoom } : {})
           }
         }
       }
@@ -209,7 +229,8 @@ export const IntegrationsModal: React.FC = () => {
       serverUrl: networkUrl.trim() || 'ws://localhost:38124',
       apiToken: apiToken.trim(),
       autoSyncGitHub: autoSyncGh,
-      exposeToNetwork
+      exposeToNetwork,
+      publicUrl: publicUrl.trim() || undefined
     }
   });
 
@@ -411,6 +432,18 @@ export const IntegrationsModal: React.FC = () => {
             {integrationSettings.notion.enabled && (
               <span className="w-2 h-2 rounded-full bg-emerald-500" />
             )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('discord')}
+            className={`flex items-center gap-2 pb-3 px-3 text-xs font-bold border-b-2 transition-all ${
+              activeTab === 'discord'
+                ? 'border-indigo-600 text-indigo-600'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Bell className="w-4 h-4" />
+            <span>Discord</span>
           </button>
 
           <button
@@ -902,6 +935,13 @@ export const IntegrationsModal: React.FC = () => {
             </div>
           )}
 
+          {activeTab === 'discord' &&
+            (currentProject ? (
+              <DiscordSettingsSection />
+            ) : (
+              <p className="text-xs text-slate-500">디스코드 알림은 프로젝트를 연 상태에서 설정합니다.</p>
+            ))}
+
           {activeTab === 'tailscale' && (
             <div className="space-y-4">
               {isTauri() && (
@@ -953,6 +993,14 @@ export const IntegrationsModal: React.FC = () => {
                   </button>
                 </div>
               )}
+
+              <NetworkSharePanel
+                port={localServerPort}
+                publicUrl={publicUrl}
+                onPublicUrlChange={setPublicUrl}
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
 
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between">

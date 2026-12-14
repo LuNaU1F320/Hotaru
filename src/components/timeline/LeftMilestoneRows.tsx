@@ -3,6 +3,7 @@ import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { shortDate } from '../../engine/dateUtils';
 import { getFilteredMilestones, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { getPhaseMeta } from '../../utils/milestonePhase';
+import { colorProps } from '../../utils/avatarColor';
 import { Milestone } from '../../types/milestone';
 import { AlertTriangle, GripVertical } from 'lucide-react';
 import { ROW_HEIGHT } from './GanttGrid';
@@ -122,7 +123,7 @@ export const LeftMilestoneRows: React.FC<LeftMilestoneRowsProps> = ({ draggingId
                     )}
                   </div>
                   <div className="flex items-center gap-1.5 mt-1 min-w-0">
-                    <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold border shrink-0 max-w-[84px] truncate ${member.color}`}>
+                    <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold border shrink-0 max-w-[84px] truncate ${colorProps(member.color).className}`} style={colorProps(member.color).style}>
                       {m.owner}
                     </span>
                     <span className="text-[10px] text-slate-400 truncate">{category}</span>

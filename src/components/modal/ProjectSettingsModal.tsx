@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { AVATAR_COLORS } from '../../types/milestone';
+import { ProjectConnectionSection } from './ProjectConnectionSection';
 import { X, Plus, Trash2, FileCode2, FolderOpen, RefreshCw, Unlink, Save } from 'lucide-react';
 
 interface ProjectSettingsModalProps {
@@ -174,6 +175,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-none"
             />
           </div>
+
+          <ProjectConnectionSection />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="min-w-0">

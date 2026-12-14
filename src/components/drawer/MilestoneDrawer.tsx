@@ -6,6 +6,7 @@ import { SubtasksSection } from './SubtasksSection';
 import { BlockerThread } from './BlockerThread';
 import { PlanDocSection } from './PlanDocSection';
 import { LinkedIssuesSection } from './LinkedIssuesSection';
+import { DiscordTaskSection } from './DiscordTaskSection';
 import { MilestoneStage, MilestoneStatus } from '../../types/milestone';
 import { STAGES, getMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
@@ -409,6 +410,7 @@ export const MilestoneDrawer: React.FC = () => {
           <LinkedIssuesSection milestone={milestone} />
           <DependencySection milestone={milestone} />
           <SubtasksSection milestone={milestone} />
+          <DiscordTaskSection milestone={milestone} />
           <BlockerThread milestone={milestone} />
         </div>
       </aside>

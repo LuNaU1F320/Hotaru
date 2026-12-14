@@ -78,8 +78,10 @@ export function getGanttFileDisplayName(filePath: string | null | undefined): st
 
 /** Deterministic, Git-friendly 2-space indented JSON serialization with a trailing newline. */
 export function serializeProjectForGanttFile(project: ProjectData, milestones?: Milestone[]): string {
+  // The server link is specific to this PC's bookmarks, so it is never written to a shared file.
+  const { sync: _sync, ...rest } = project;
   const payload: ProjectData = {
-    ...project,
+    ...rest,
     milestones: milestones ?? project.milestones
   };
   return JSON.stringify(payload, null, 2) + '\n';
@@ -94,6 +96,7 @@ export function parseGanttFileContent(jsonText: string): ProjectData | null {
     const today = getTodayStr();
     return {
       ...parsed,
+      sync: undefined,
       id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : `proj-${Date.now()}`,
       name: parsed.name.trim(),
       description: typeof parsed.description === 'string' ? parsed.description : '',

@@ -4,6 +4,7 @@ import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { useUpdaterStore } from '../../store/useUpdaterStore';
 import { CreateProjectModal } from './CreateProjectModal';
 import { ConnectServerModal } from './ConnectServerModal';
+import { Avatar } from '../common/Avatar';
 import {
   FolderKanban,
   Plus,
@@ -118,13 +119,12 @@ export const ProjectHubScreen: React.FC = () => {
 
             {/* Profile Card */}
             <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200/90 px-3 py-1.5 rounded-2xl">
-              <div
-                className={`w-7 h-7 rounded-xl flex items-center justify-center text-xs font-bold ${
-                  userProfile?.color || 'bg-indigo-600 text-white'
-                }`}
-              >
-                {userProfile?.nickname.slice(0, 1) || '나'}
-              </div>
+              <Avatar
+                name={userProfile?.nickname || '나'}
+                color={userProfile?.color}
+                image={userProfile?.avatar}
+                className="w-7 h-7 rounded-xl text-xs"
+              />
               <div className="text-left">
                 <p className="text-xs font-bold text-slate-800 leading-tight">
                   {userProfile?.nickname || '사용자'}
