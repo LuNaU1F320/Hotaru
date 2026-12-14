@@ -104,6 +104,7 @@ export const IntegrationsModal: React.FC = () => {
   const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
   const [bundledSyncStatus, setBundledSyncStatus] = useState<SyncServerStatus | null>(null);
   const [bundledSyncBusy, setBundledSyncBusy] = useState(false);
+  const [showSyncToken, setShowSyncToken] = useState(false);
   const [bundledMcpInfo, setBundledMcpInfo] = useState<BundledMcpInfo | null>(null);
 
   useEffect(() => {
@@ -981,13 +982,32 @@ export const IntegrationsModal: React.FC = () => {
                   </div>
                   <div className="space-y-1">
                     <label className="text-[11px] font-bold text-slate-700">API Token</label>
-                    <input
-                      type="password"
-                      value={apiToken}
-                      onChange={(e) => setApiToken(e.target.value)}
-                      placeholder="내장 서버 시작 시 자동 생성"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showSyncToken ? 'text' : 'password'}
+                        value={apiToken}
+                        onChange={(e) => setApiToken(e.target.value)}
+                        placeholder="내장 서버 시작 시 자동 생성"
+                        className="w-full pl-3 pr-16 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono"
+                      />
+                      <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2 text-slate-400">
+                        <button
+                          type="button"
+                          onClick={() => setShowSyncToken(!showSyncToken)}
+                          className="hover:text-slate-600"
+                        >
+                          {showSyncToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!apiToken.trim()}
+                          onClick={() => handleCopy('syncToken', apiToken.trim())}
+                          className="hover:text-slate-600 disabled:opacity-40"
+                        >
+                          {copiedKey === 'syncToken' ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
