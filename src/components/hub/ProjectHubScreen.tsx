@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { useUpdaterStore } from '../../store/useUpdaterStore';
 import { CreateProjectModal } from './CreateProjectModal';
+import { ConnectServerModal } from './ConnectServerModal';
 import {
   FolderKanban,
   Plus,
@@ -39,6 +40,7 @@ export const ProjectHubScreen: React.FC = () => {
   const { currentVersion, updateInfo, openModal: openUpdateModal } = useUpdaterStore();
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [isConnectOpen, setIsConnectOpen] = useState(false);
   const [fileInputKey, setFileInputKey] = useState(0);
 
   const today = getTodayStr();
@@ -179,6 +181,15 @@ export const ProjectHubScreen: React.FC = () => {
             >
               <Plus className="w-4 h-4" />
               새 프로젝트 생성
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsConnectOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/15 transition-colors"
+            >
+              <Wifi className="w-4 h-4" />
+              서버 접속
             </button>
 
             {isTauri() ? (
@@ -363,6 +374,8 @@ export const ProjectHubScreen: React.FC = () => {
           )}
         </section>
       </main>
+
+      <ConnectServerModal isOpen={isConnectOpen} onClose={() => setIsConnectOpen(false)} />
 
       {/* Create Project Modal */}
       <CreateProjectModal
