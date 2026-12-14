@@ -39,7 +39,7 @@ const MODES: { id: HostMode; title: string; icon: React.ReactNode; summary: stri
 ];
 
 const DEPLOY_COMMANDS = [
-  'cd cloudflare',
+  'cd <Hotaru 폴더>\\cloudflare',
   'npm install',
   'npx wrangler login',
   'npx wrangler secret put API_TOKEN',
@@ -189,16 +189,22 @@ export const NetworkSharePanel: React.FC<NetworkSharePanelProps> = ({
       {mode === 'workers' && (
         <>
           <p className="text-[11px] text-slate-600">
-            서버가 Cloudflare에서 상시로 돌아가므로 호스트 PC가 꺼져도 팀원이 접속할 수 있습니다. 서버를 올리는 호스트만 무료 Cloudflare 계정이 필요합니다.
+            서버가 Cloudflare에서 상시로 돌아가므로 호스트 PC가 꺼져도 팀원이 접속할 수 있습니다. 서버를 올리는 호스트만 무료 Cloudflare 계정(카드 불필요)이 필요합니다. 처음이라면 저장소의 <span className="font-mono">cloudflare/README.md</span> 가이드를 먼저 읽어 보세요.
           </p>
           <ol className="space-y-3 text-[11px] text-slate-700">
+            <li className="space-y-1">
+              <p className="font-bold">0. 준비 (처음 한 번)</p>
+              <p className="text-slate-500">
+                Node.js 설치, Cloudflare 가입, 대시보드의 Workers &amp; Pages를 한 번 열어 <span className="font-mono">workers.dev</span> 서브도메인 등록. 터미널은 관리자 권한이 아닌 일반 PowerShell로 여세요.
+              </p>
+            </li>
             <li className="space-y-1.5">
-              <p className="font-bold">1. 저장소의 cloudflare 폴더에서 배포 (처음 한 번)</p>
+              <p className="font-bold">1. cloudflare 폴더에서 배포</p>
               {DEPLOY_COMMANDS.map((c, i) => (
                 <CommandRow key={c} id={`cfw-${i}`} text={c} />
               ))}
               <p className="text-slate-500">
-                <span className="font-mono">secret put</span> 에서 입력하는 길고 무작위인 값이 API Token입니다. 배포가 끝나면{' '}
+                <span className="font-mono">secret put</span> 에서 입력하는 길고 무작위인 값이 API Token입니다. Cloudflare는 이 값을 다시 보여 주지 않으니 따로 저장해 두세요. 배포가 끝나면{' '}
                 <span className="font-mono">https://hotaru-sync.&lt;계정&gt;.workers.dev</span> 주소가 나옵니다.
               </p>
             </li>

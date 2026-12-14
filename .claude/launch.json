@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "hotaru-web", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 5173 },
+    { "name": "hotaru-sync", "runtimeExecutable": "node", "runtimeArgs": ["server/sync-server.js"], "port": 38124 }
+  ]
+}
