@@ -76,7 +76,9 @@ npm run cloudflare:setup
 
 ## 웹 관리 화면, 디스코드 알림, MCP, GitHub/Notion
 
-- **모바일 웹앱 (`/`, `/app`):** 스마트폰 브라우저에서 `https://hotaru-sync.<서브도메인>.workers.dev/`에 접속해 API Token을 입력하면 프로젝트 목록, KPI 요약, 간트(구분선 포함)/칸반/목록 조회와 마일스톤·서브태스크·블로커·구분선 수정을 바로 사용할 수 있습니다. 브라우저 메뉴의 **홈 화면에 추가**로 PWA 앱처럼 실행할 수 있습니다.
+- **모바일 웹앱 (`/`, `/app`):** 스마트폰 브라우저에서 `https://<워커이름>.<서브도메인>.workers.dev/`에 접속해 `API_TOKEN`(또는 `hotaru://join?...` 초대 링크)을 입력하면 프로젝트 목록, KPI 요약, 간트(구분선 포함)·칸반·목록 조회와 마일스톤·서브태스크·블로커·구분선 수정을 바로 사용할 수 있습니다.
+  - **홈 화면에 추가 (PWA):** iOS Safari(공유 → 홈 화면에 추가) / Android Chrome(메뉴 `⋮` → 홈 화면에 추가 또는 앱 설치)로 앱처럼 실행할 수 있습니다.
+  - **커스텀 도메인 (선택):** Cloudflare 대시보드 > **Workers & Pages > 대상 Worker > Settings > Domains & Routes**에서 보유한 도메인을 연결하면 SSL과 함께 바로 사용할 수 있습니다.
 - **웹 관리 화면 (`/admin`):** 브라우저에서 `https://hotaru-sync.<서브도메인>.workers.dev/admin`에 접속해 API Token을 입력하면 서버에 저장된 프로젝트 목록, 디스코드 활성화 상태를 확인하고 프로젝트를 영구 삭제할 수 있습니다.
 - **디스코드 알림:** 프로젝트 설정 > **디스코드 알림**에서 웹훅 주소 저장, 연결 테스트, 등록·수정(자동 묶기)·블로커 알림과 태스크별 알림 설정을 바로 사용할 수 있습니다. 웹훅 주소는 서버의 해당 프로젝트 저장소에만 보관되며 프로젝트 삭제 시 함께 지워집니다.
 - **MCP (`/mcp`):** Streamable HTTP 엔드포인트(`https://hotaru-sync.<서브도메인>.workers.dev/mcp`)에 `Authorization: Bearer <API_TOKEN>`과 `X-Hotaru-Room: <방 이름>` 헤더를 보내면 13개 MCP 도구와 2개 리소스를 사용할 수 있습니다. (단, 원격 서버 특성상 `link_plan_doc`은 인라인 `body` 전달만 지원합니다.)
@@ -97,7 +99,7 @@ npm run cloudflare:setup
 
 - **한도:** 무료 플랜은 하루 요청 10만 건입니다. 넘으면 UTC 자정(한국 시간 오전 9시)에 초기화되며 자동 과금되지 않습니다.
 - **권한 모델:** 단일 `API_TOKEN`으로 동작합니다. 토큰을 아는 팀원은 동기화, 디스코드 설정, 프로젝트 삭제를 모두 수행할 수 있으므로 팀원에게만 안전하게 전달하세요.
-- **업데이트:** Hotaru를 새 버전으로 받은 뒤 `npm run cloudflare:setup` 또는 `cloudflare` 폴더에서 `npx wrangler deploy`를 다시 실행하면 데이터와 토큰을 유지한 채 서버가 갱신됩니다.
+- **업데이트:** Hotaru를 새 버전으로 받은 뒤 `npm run cloudflare:setup` 또는 `cloudflare` 폴더에서 `npx wrangler deploy`를 다시 실행하면 데이터와 토큰을 유지한 채 서버가 갱신됩니다. 기본 이름(`hotaru-sync`)이 아닌 다른 이름으로 배포한 경우 `npx wrangler deploy --name <워커이름>`을 사용하세요.
 
 ---
 

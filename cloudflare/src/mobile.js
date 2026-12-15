@@ -107,7 +107,8 @@ const MOBILE_HTML = `<!doctype html>
     }
     .icon-btn:active { background: var(--surface-2); }
 
-    .container { max-width: 760px; margin: 0 auto; padding: 14px 14px calc(84px + var(--safe-bottom)); }
+    .container { max-width: 960px; margin: 0 auto; padding: 14px 14px calc(84px + var(--safe-bottom)); }
+    .container-wide { max-width: 1520px; width: 100%; }
 
     /* Cards & Forms */
     .card {
@@ -236,50 +237,56 @@ const MOBILE_HTML = `<!doctype html>
     .kanban-col-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding: 0 2px; font-weight: 700; font-size: 13px; }
 
     /* Gantt Timeline */
+    :root { --gantt-label-w: 136px; }
     .gantt-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
     .gantt-shell {
       background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      overflow: hidden; box-shadow: 0 1px 2px rgba(15,23,42,0.04);
+      overflow: hidden; box-shadow: 0 1px 3px rgba(15,23,42,0.05);
     }
     .gantt-scroll {
       overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; position: relative;
     }
     .gantt-canvas { position: relative; min-width: 100%; }
     .gantt-header {
-      position: relative; height: 50px; border-bottom: 1px solid var(--border);
+      position: relative; height: 52px; border-bottom: 1px solid var(--border);
       background: #f8fafc; display: flex;
     }
     .gantt-sticky-corner {
-      position: sticky; left: 0; z-index: 6; width: 122px; flex-shrink: 0;
+      position: sticky; left: 0; z-index: 6; width: var(--gantt-label-w); flex-shrink: 0;
       background: #f8fafc; border-right: 1px solid var(--border);
-      display: flex; align-items: center; padding: 0 10px;
-      font-size: 11px; font-weight: 700; color: var(--muted);
+      display: flex; align-items: center; padding: 0 12px;
+      font-size: 12px; font-weight: 700; color: var(--muted);
     }
     .gantt-timeline-head { position: relative; flex-shrink: 0; height: 100%; }
     .gantt-month-lbl {
-      position: absolute; top: 4px; font-size: 10px; font-weight: 700; color: var(--muted);
-      white-space: nowrap; padding-left: 4px; border-left: 1px solid #cbd5e1;
+      position: absolute; top: 4px; font-size: 11px; font-weight: 700; color: #475569;
+      white-space: nowrap; padding-left: 6px; border-left: 1px solid #cbd5e1;
     }
     .gantt-day-lbl {
       position: absolute; bottom: 5px; font-size: 10px; color: #94a3b8;
       transform: translateX(-50%); white-space: nowrap;
     }
+    .gantt-day-lbl.weekend { color: #cbd5e1; }
     .gantt-row {
-      position: relative; height: 42px; display: flex; border-bottom: 1px solid var(--surface-2);
+      position: relative; height: 46px; display: flex; border-bottom: 1px solid var(--surface-2);
     }
+    .gantt-row:hover { background: rgba(79,70,229,0.025); }
     .gantt-row:last-child { border-bottom: none; }
     .gantt-label-cell {
-      position: sticky; left: 0; z-index: 4; width: 122px; flex-shrink: 0;
+      position: sticky; left: 0; z-index: 4; width: var(--gantt-label-w); flex-shrink: 0;
       background: var(--surface); border-right: 1px solid var(--border);
-      padding: 4px 8px; text-align: left; display: flex; flex-direction: column; justify-content: center;
+      padding: 5px 10px; text-align: left; display: flex; flex-direction: column; justify-content: center;
     }
+    .gantt-row:hover .gantt-label-cell { background: #f8fafc; }
     .gantt-label-cell:active { background: var(--surface-2); }
+    .gantt-label-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .gantt-label-id { font-size: 10px; font-weight: 700; color: var(--primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.2; }
-    .gantt-label-title { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gantt-label-owner { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 84px; }
+    .gantt-label-title { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
     .gantt-track { position: relative; flex-shrink: 0; height: 100%; }
     .gantt-bar {
-      position: absolute; top: 8px; height: 26px; border-radius: 7px;
-      color: #fff; font-size: 11px; font-weight: 700; padding: 0 7px;
+      position: absolute; top: 9px; height: 28px; border-radius: 7px;
+      color: #fff; font-size: 11px; font-weight: 700; padding: 0 8px;
       display: flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
       box-shadow: 0 1px 3px rgba(15,23,42,0.14); z-index: 2;
     }
@@ -287,21 +294,28 @@ const MOBILE_HTML = `<!doctype html>
     .gantt-bar-at_risk { background: #d97706; }
     .gantt-bar-delayed { background: #e11d48; }
     .gantt-bar-done { opacity: 0.72; }
+    .gantt-inline-lbl {
+      position: absolute; top: 15px; font-size: 11px; font-weight: 600; color: #475569;
+      white-space: nowrap; pointer-events: none; z-index: 2;
+    }
     .gantt-diamond {
-      position: absolute; top: 12px; width: 18px; height: 18px; border-radius: 4px;
+      position: absolute; top: 14px; width: 18px; height: 18px; border-radius: 4px;
       transform: translateX(-50%) rotate(45deg); z-index: 2;
       box-shadow: 0 1px 3px rgba(15,23,42,0.2);
     }
-    .gantt-overlay { position: absolute; top: 50px; bottom: 0; left: 122px; right: 0; pointer-events: none; z-index: 3; }
-    .gantt-today-line { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(225,29,72,0.7); }
+    .gantt-grid-bg { position: absolute; top: 52px; bottom: 0; left: var(--gantt-label-w); right: 0; pointer-events: none; z-index: 1; }
+    .gantt-col-line { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(226,232,240,0.7); }
+    .gantt-weekend-bg { position: absolute; top: 0; bottom: 0; background: rgba(148,163,184,0.08); }
+    .gantt-overlay { position: absolute; top: 52px; bottom: 0; left: var(--gantt-label-w); right: 0; pointer-events: none; z-index: 3; }
+    .gantt-today-line { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(225,29,72,0.75); }
     .gantt-today-tag {
       position: absolute; top: 2px; transform: translateX(-50%); z-index: 5;
       background: #e11d48; color: #fff; font-size: 9px; font-weight: 700;
-      padding: 1px 5px; border-radius: 999px; white-space: nowrap;
+      padding: 1px 6px; border-radius: 999px; white-space: nowrap;
     }
-    .gantt-divider-line { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed #4f46e5; opacity: 0.85; }
+    .gantt-divider-line { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed #4f46e5; opacity: 0.9; }
     .gantt-divider-tag {
-      position: absolute; top: 21px; transform: translateX(-50%); z-index: 5;
+      position: absolute; top: 23px; transform: translateX(-50%); z-index: 5;
       color: #fff; font-size: 10px; font-weight: 700; padding: 2px 7px;
       border-radius: 999px; white-space: nowrap; box-shadow: 0 1px 3px rgba(15,23,42,0.18);
     }
@@ -312,6 +326,25 @@ const MOBILE_HTML = `<!doctype html>
       font-size: 12px; font-weight: 600;
     }
     .divider-dot { width: 10px; height: 10px; border-radius: 999px; flex-shrink: 0; }
+
+    /* Responsive Desktop / Tablet Enhancements */
+    .workspace-top { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+    .list-grid { display: grid; grid-template-columns: 1fr; gap: 9px; }
+    .list-grid .m-card { margin-bottom: 0; }
+
+    @media (min-width: 768px) {
+      :root { --gantt-label-w: 236px; }
+      .topbar { padding: 10px 24px; }
+      .container { padding: 18px 24px 88px; }
+      .workspace-top { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; }
+      .kpi-grid { margin-bottom: 0; max-width: 460px; }
+      .seg { margin-bottom: 0; width: 280px; }
+      .filter-bar { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+      .filter-bar > .row { min-width: 320px; max-width: 440px; }
+      .kanban-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow-x: visible; }
+      .kanban-col { flex: initial; min-width: 0; }
+      .list-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    }
 
     /* FAB */
     .fab {
@@ -437,13 +470,14 @@ const MOBILE_HTML = `<!doctype html>
     </main>
 
     <!-- Project Workspace -->
-    <main id="projectView" class="container hidden">
-      <div id="kpiGrid" class="kpi-grid"></div>
-
-      <div class="seg" role="tablist">
-        <button id="tabGantt" class="active" type="button">간트</button>
-        <button id="tabKanban" type="button">칸반</button>
-        <button id="tabList" type="button">목록</button>
+    <main id="projectView" class="container container-wide hidden">
+      <div class="workspace-top">
+        <div id="kpiGrid" class="kpi-grid"></div>
+        <div class="seg" role="tablist">
+          <button id="tabGantt" class="active" type="button">간트</button>
+          <button id="tabKanban" type="button">칸반</button>
+          <button id="tabList" type="button">목록</button>
+        </div>
       </div>
 
       <div id="filterArea" class="filter-bar">
@@ -597,10 +631,16 @@ const MOBILE_HTML = `<!doctype html>
 
     /* Auth */
     function extractToken(raw) {
-      const trimmed = String(raw || '').trim().replace(/^Bearer\s+/i, '');
+      let trimmed = String(raw || '').trim();
+      if (trimmed.toLowerCase().startsWith('bearer ')) {
+        trimmed = trimmed.slice(7).trim();
+      }
       if (trimmed.includes('token=')) {
         try {
-          const parsed = new URL(trimmed.replace(/^hotaru:\/\//i, 'https://hotaru.local/'));
+          const normalized = trimmed.toLowerCase().startsWith('hotaru://')
+            ? 'https://hotaru.local/' + trimmed.slice(9)
+            : trimmed;
+          const parsed = new URL(normalized);
           const t = parsed.searchParams.get('token');
           if (t) return t.trim();
         } catch {}
@@ -922,28 +962,38 @@ const MOBILE_HTML = `<!doctype html>
       const trackWidth = totalDays * pxPerDay;
       todayX = diffDaysIso(rangeStart, today) * pxPerDay;
 
-      // Header ticks
+      // Header ticks + background day/weekend grid
       const timelineHead = el('div', { class: 'gantt-timeline-head', style: 'width:' + trackWidth + 'px;' });
-      const dayStep = pxPerDay >= 30 ? 1 : pxPerDay >= 20 ? 3 : 7;
+      const gridBg = el('div', { class: 'gantt-grid-bg', style: 'width:' + trackWidth + 'px;' });
+      const dayStep = pxPerDay >= 30 ? 1 : pxPerDay >= 20 ? 2 : 5;
       let lastMonth = '';
       for (let i = 0; i < totalDays; i++) {
         const dIso = addDaysIso(rangeStart, i);
         const ym = dIso.slice(0, 7);
         const dayNum = Number(dIso.slice(8, 10));
+        const parts = dIso.split('-').map(Number);
+        const dow = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay();
+        const isWeekend = dow === 0 || dow === 6;
+        if (isWeekend) {
+          gridBg.appendChild(el('div', { class: 'gantt-weekend-bg', style: 'left:' + (i * pxPerDay) + 'px;width:' + pxPerDay + 'px;' }));
+        }
+        if (pxPerDay >= 20 || dow === 1 || dayNum === 1) {
+          gridBg.appendChild(el('div', { class: 'gantt-col-line', style: 'left:' + (i * pxPerDay) + 'px;' }));
+        }
         if (ym !== lastMonth) {
           lastMonth = ym;
           timelineHead.appendChild(
             el('div', {
               class: 'gantt-month-lbl',
               style: 'left:' + (i * pxPerDay) + 'px;',
-              text: dIso.slice(2, 4) + '.' + dIso.slice(5, 7)
+              text: parts[0] + '.' + String(parts[1]).padStart(2, '0')
             })
           );
         }
         if (i % dayStep === 0 || dayNum === 1) {
           timelineHead.appendChild(
             el('div', {
-              class: 'gantt-day-lbl',
+              class: 'gantt-day-lbl' + (isWeekend ? ' weekend' : ''),
               style: 'left:' + (i * pxPerDay + pxPerDay / 2) + 'px;',
               text: String(dayNum)
             })
@@ -969,13 +1019,15 @@ const MOBILE_HTML = `<!doctype html>
         );
       }
 
-      const canvas = el('div', { class: 'gantt-canvas', style: 'width:' + (122 + trackWidth) + 'px;' });
+      const labelW = window.innerWidth >= 768 ? 236 : 136;
+      const canvas = el('div', { class: 'gantt-canvas', style: 'width:' + (labelW + trackWidth) + 'px;' });
       canvas.appendChild(
         el('div', { class: 'gantt-header' }, [
           el('div', { class: 'gantt-sticky-corner', text: '마일스톤 (' + items.length + ')' }),
           timelineHead
         ])
       );
+      canvas.appendChild(gridBg);
 
       // Rows
       for (const m of items) {
@@ -996,16 +1048,33 @@ const MOBILE_HTML = `<!doctype html>
               onclick: () => openMilestoneDetail(m.id)
             })
           );
+          track.appendChild(
+            el('span', {
+              class: 'gantt-inline-lbl',
+              style: 'left:' + (leftPx + pxPerDay / 2 + 16) + 'px;',
+              text: m.title
+            })
+          );
         } else {
+          const showInside = widthPx >= 96;
           track.appendChild(
             el('button', {
               class: 'gantt-bar gantt-bar-' + (m.status || 'on_track') + (stage === 'done' ? ' gantt-bar-done' : ''),
               type: 'button',
               style: 'left:' + leftPx + 'px;width:' + widthPx + 'px;',
-              text: widthPx >= 52 ? m.title : m.id,
+              text: showInside ? m.title : m.id,
               onclick: () => openMilestoneDetail(m.id)
             })
           );
+          if (!showInside) {
+            track.appendChild(
+              el('span', {
+                class: 'gantt-inline-lbl',
+                style: 'left:' + (leftPx + widthPx + 8) + 'px;',
+                text: m.title
+              })
+            );
+          }
         }
 
         canvas.appendChild(
@@ -1015,7 +1084,10 @@ const MOBILE_HTML = `<!doctype html>
               type: 'button',
               onclick: () => openMilestoneDetail(m.id)
             }, [
-              el('div', { class: 'gantt-label-id', text: m.id + (m.isDiamond ? ' ◆' : '') }),
+              el('div', { class: 'gantt-label-top' }, [
+                el('span', { class: 'gantt-label-id', text: m.id + (m.isDiamond ? ' ◆' : '') }),
+                m.owner ? el('span', { class: 'gantt-label-owner', text: m.owner }) : null
+              ]),
               el('div', { class: 'gantt-label-title', text: m.title })
             ]),
             track
@@ -1189,7 +1261,9 @@ const MOBILE_HTML = `<!doctype html>
         panel.appendChild(el('div', { class: 'card empty', text: '조건에 맞는 마일스톤이 없습니다.' }));
         return;
       }
-      for (const m of items) panel.appendChild(buildMilestoneCard(m));
+      const grid = el('div', { class: 'list-grid' });
+      for (const m of items) grid.appendChild(buildMilestoneCard(m));
+      panel.appendChild(grid);
     }
 
     function renderKanban(items) {

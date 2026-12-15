@@ -99,6 +99,9 @@ try {
   assert.ok((mobileRes.headers.get('content-security-policy') || '').includes("default-src 'none'"));
   const mobileHtml = await mobileRes.text();
   assert.ok(mobileHtml.includes('manifest.webmanifest'));
+  const mobileScript = mobileHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] || '';
+  assert.ok(mobileScript.length > 0, 'mobile inline script must exist');
+  new Function(mobileScript);
   assert.equal((await fetch(`${base}/app`)).status, 200);
   const manifestRes = await fetch(`${base}/manifest.webmanifest`);
   assert.equal(manifestRes.status, 200);
