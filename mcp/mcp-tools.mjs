@@ -367,7 +367,7 @@ export function registerHotaruMcpTools(server, backend) {
         action: z.enum(['add', 'remove']).optional().default('add'),
         path: z.string().describe('저장소 기준 상대 경로, 슬래시 사용 (예: "docs/plan.md")'),
         repoRoot: z.string().optional().describe('저장소 루트 절대 경로. 생략 시 HOTARU_REPO_ROOT 환경변수 사용'),
-        shareBody: z.boolean().optional().default(true).describe('본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷). 기본값 true')
+        shareBody: z.boolean().optional().default(false).describe('본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷). 기본값 false')
       }
     },
     async ({ milestoneId, action, path: relPath, repoRoot, shareBody }) => {

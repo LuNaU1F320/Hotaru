@@ -544,7 +544,7 @@ export function createRoomBackend(roomDO) {
     async syncGitHub({ mode = 'bidirectional', selectedIds, policy = 'latest', pushLocalChanges = true } = {}) {
       const cfg = await loadIntegrations();
       if (!cfg.github.token || !cfg.github.repo) {
-        throw new Error('GitHub 토큰 또는 저장소가 이 서버에 설정되지 않았습니다. 앱의 연동 설정에서 서버에 저장하세요.');
+        throw new Error('GitHub 토큰 또는 저장소가 이 서버에 설정되지 않았습니다. 앱의 연동 설정 또는 프로젝트 설정 > 서버 연결에서 서버에 저장하세요.');
       }
       const milestones = getMilestones();
       if (mode === 'preview') {
@@ -588,7 +588,7 @@ export function createRoomBackend(roomDO) {
     async syncNotion({ mode, selectedIds, policy = 'latest' }) {
       const cfg = await loadIntegrations();
       if (!cfg.notion.token || !cfg.notion.databaseId) {
-        throw new Error('Notion 토큰 또는 Database ID가 이 서버에 설정되지 않았습니다. 앱의 연동 설정에서 서버에 저장하세요.');
+        throw new Error('Notion 토큰 또는 Database ID가 이 서버에 설정되지 않았습니다. 앱의 연동 설정 또는 프로젝트 설정 > 서버 연결에서 서버에 저장하세요.');
       }
       const milestones = getMilestones();
       if (mode === 'preview_pull') {

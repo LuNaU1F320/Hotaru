@@ -6,7 +6,7 @@ import { testNotionConnection } from '../../integrations/notionClient';
 import { generateProjectBriefingMarkdown } from '../../integrations/briefingFormatter';
 import { openExternalUrl } from '../../utils/externalLink';
 import { getSyncHttpBaseUrl, reconnectSyncServer } from '../../crdt/provider';
-import { NONE_SERVER_ID, resolveServer } from '../../services/serverBookmarks';
+import { LOCAL_SERVER_ID, NONE_SERVER_ID, resolveServer } from '../../services/serverBookmarks';
 import { NetworkSharePanel } from './NetworkSharePanel';
 import { DiscordSettingsSection } from '../modal/DiscordSettingsSection';
 import {
@@ -48,6 +48,7 @@ export const IntegrationsModal: React.FC = () => {
     closeIntegrationsModal,
     integrationSettings,
     saveIntegrationSettings,
+    pushIntegrationsToRemoteServer,
     disconnectGitHub,
     disconnectNotion,
     previewGitHubSync,
@@ -85,6 +86,8 @@ export const IntegrationsModal: React.FC = () => {
   const [showGhToken, setShowGhToken] = useState(false);
   const [ghTesting, setGhTesting] = useState(false);
   const [ghTestResult, setGhTestResult] = useState<{ success?: boolean; message?: string } | null>(null);
+  const [remotePushBusy, setRemotePushBusy] = useState(false);
+  const [remotePushMsg, setRemotePushMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [selectedGhPullIds, setSelectedGhPullIds] = useState<string[]>([]);
   const [selectedGhPushIds, setSelectedGhPushIds] = useState<string[]>([]);
 
@@ -178,6 +181,9 @@ export const IntegrationsModal: React.FC = () => {
   // Each project is its own room on the server; the MCP clients below are pinned to the open project's server & room.
   const projectSyncLink = currentProject?.sync;
   const isMcpLocalOnly = projectSyncLink?.serverId === NONE_SERVER_ID;
+  const isRemoteTeamServer = Boolean(
+    projectSyncLink && projectSyncLink.serverId !== LOCAL_SERVER_ID && projectSyncLink.serverId !== NONE_SERVER_ID
+  );
   const resolvedMcpServer = projectSyncLink
     ? resolveServer(projectSyncLink.serverId, serverBookmarks, apiToken.trim())
     : null;
@@ -250,6 +256,18 @@ export const IntegrationsModal: React.FC = () => {
     saveIntegrationSettings(buildCurrentSettings());
     setSyncStatusMsg('설정이 저장되었습니다.');
     setTimeout(() => setSyncStatusMsg(null), 3000);
+  };
+
+  const handlePushIntegrationsToServer = async () => {
+    saveIntegrationSettings(buildCurrentSettings());
+    setRemotePushBusy(true);
+    setRemotePushMsg(null);
+    try {
+      const res = await pushIntegrationsToRemoteServer();
+      setRemotePushMsg({ ok: res.ok, text: res.message });
+    } finally {
+      setRemotePushBusy(false);
+    }
   };
 
   const handleTestGitHub = async () => {
@@ -589,6 +607,30 @@ export const IntegrationsModal: React.FC = () => {
                 )}
               </div>
 
+              {isRemoteTeamServer && (
+                <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-indigo-900 leading-relaxed">
+                      팀 서버(<span className="font-semibold">{mcpServerLabel}</span>)의 MCP 동기화에서도 이 설정을 사용하려면 서버에 저장하세요.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={remotePushBusy}
+                      onClick={() => void handlePushIntegrationsToServer()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-indigo-300 hover:bg-indigo-100 text-indigo-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>{remotePushBusy ? '저장 중...' : '이 서버에 저장'}</span>
+                    </button>
+                  </div>
+                  {remotePushMsg && (
+                    <p className={`text-[11px] font-medium ${remotePushMsg.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {remotePushMsg.text}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Pre-Sync Check & Pull / Push Selection */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -799,6 +841,30 @@ export const IntegrationsModal: React.FC = () => {
                   </span>
                 )}
               </div>
+
+              {isRemoteTeamServer && (
+                <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-indigo-900 leading-relaxed">
+                      팀 서버(<span className="font-semibold">{mcpServerLabel}</span>)의 MCP 동기화에서도 이 설정을 사용하려면 서버에 저장하세요.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={remotePushBusy}
+                      onClick={() => void handlePushIntegrationsToServer()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white border border-indigo-300 hover:bg-indigo-100 text-indigo-700 cursor-pointer disabled:opacity-50"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>{remotePushBusy ? '저장 중...' : '이 서버에 저장'}</span>
+                    </button>
+                  </div>
+                  {remotePushMsg && (
+                    <p className={`text-[11px] font-medium ${remotePushMsg.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {remotePushMsg.text}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Pre-Sync Check & Pull / Push Selection */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">

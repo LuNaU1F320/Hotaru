@@ -107,6 +107,9 @@ export function parseGanttFileContent(jsonText: string): ProjectData | null {
       settings: {
         calendarMode: parsed.settings?.calendarMode === 'working_days' ? 'working_days' : 'calendar',
         autoCascade: parsed.settings?.autoCascade ?? true,
+        ...(typeof parsed.settings?.sharePlanDocBodyByDefault === 'boolean'
+          ? { sharePlanDocBodyByDefault: parsed.settings.sharePlanDocBodyByDefault }
+          : {}),
         ...(parsed.settings?.integrations?.github && parsed.settings.integrations.notion
           ? { integrations: extractProjectIntegrations(parsed.settings.integrations) }
           : {})

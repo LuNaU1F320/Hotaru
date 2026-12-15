@@ -29,6 +29,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
   const [description, setDescription] = useState('');
   const [calendarMode, setCalendarMode] = useState<'calendar' | 'working_days'>('calendar');
   const [autoCascade, setAutoCascade] = useState(true);
+  const [sharePlanDocBodyByDefault, setSharePlanDocBodyByDefault] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberRole, setNewMemberRole] = useState('팀원');
   const [fileFeedback, setFileFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -40,6 +41,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
       setDescription(currentProject.description || '');
       setCalendarMode(currentProject.settings?.calendarMode || 'calendar');
       setAutoCascade(currentProject.settings?.autoCascade ?? true);
+      setSharePlanDocBodyByDefault(currentProject.settings?.sharePlanDocBodyByDefault ?? false);
       setFileFeedback(null);
     }
   }, [isOpen, currentProject]);
@@ -105,7 +107,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
       settings: {
         ...currentProject.settings,
         calendarMode,
-        autoCascade
+        autoCascade,
+        sharePlanDocBodyByDefault
       }
     });
     onClose();
@@ -202,6 +205,21 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({ isOp
               </label>
             </div>
           </div>
+
+          <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer bg-slate-50 border border-slate-200 px-3 py-2.5 rounded-xl">
+            <input
+              type="checkbox"
+              checked={sharePlanDocBodyByDefault}
+              onChange={(e) => setSharePlanDocBodyByDefault(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-indigo-600"
+            />
+            <span className="space-y-0.5">
+              <span className="block font-semibold text-slate-800">계획 문서(.md) 본문 서버 공유 (기본값)</span>
+              <span className="block text-[11px] text-slate-500">
+                끄면 새 문서를 연결할 때 로컬 파일에서만 읽고 서버에 본문을 올리지 않습니다. (Git으로 문서를 공유하는 팀에 권장)
+              </span>
+            </span>
+          </label>
 
           {isTauri() && (
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">

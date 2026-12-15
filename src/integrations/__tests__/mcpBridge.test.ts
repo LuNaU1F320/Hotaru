@@ -105,7 +105,20 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     });
     expect(linked.isError, JSON.stringify(linked.content)).toBeFalsy();
     const linkedMilestones = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
-    expect(linkedMilestones.milestones.find((m: any) => m.id === 'M1').planDocs[0]).toMatchObject({ path: 'plan.md', shareBody: true });
+    expect(linkedMilestones.milestones.find((m: any) => m.id === 'M1').planDocs[0]).toMatchObject({ path: 'plan.md', shareBody: false });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const docDefault = new Y.Doc();
+    Y.applyUpdate(docDefault, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));
+    expect(docDefault.getMap<any>('planDocs').get('M1|plan.md')).toBeUndefined();
+    docDefault.destroy();
+
+    const linkedShared: any = await stdioClient.callTool({
+      name: 'link_plan_doc',
+      arguments: { milestoneId: 'M1', repoRoot: tmpDataDir, path: 'plan.md', shareBody: true }
+    });
+    expect(linkedShared.isError, JSON.stringify(linkedShared.content)).toBeFalsy();
+    const sharedMilestones = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(sharedMilestones.milestones.find((m: any) => m.id === 'M1').planDocs[0]).toMatchObject({ path: 'plan.md', shareBody: true });
     await new Promise(resolve => setTimeout(resolve, 500));
     const doc = new Y.Doc();
     Y.applyUpdate(doc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));

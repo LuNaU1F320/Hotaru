@@ -272,6 +272,8 @@ export interface UserProfile {
 export interface ProjectSettings {
   calendarMode: 'calendar' | 'working_days';
   autoCascade: boolean;
+  /** Default for sharing linked markdown plan document bodies to the sync server. Defaults to false (local only). */
+  sharePlanDocBodyByDefault?: boolean;
   integrations?: ProjectIntegrationSettings;
 }
 

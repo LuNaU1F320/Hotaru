@@ -10,6 +10,7 @@ import {
   Subtask,
   UserProfile,
   ProjectData,
+  ProjectSettings,
   TeamMember,
   IntegrationSettings,
   NotionSyncPreviewItem,
@@ -54,6 +55,7 @@ import {
   publishSelectedToNotion
 } from '../integrations/syncOrchestrator';
 import { universalFetch } from '../integrations/httpClient';
+import { fetchWithTimeout } from '../services/syncProbe';
 import { computeMilestoneSyncHash, createBaseSnapshot } from '../integrations/briefingFormatter';
 import { ydoc, yMilestonesMap, yPlanDocsMap, yMetaMap, readYMilestones, writeYMilestones } from '../crdt/ydoc';
 import {
@@ -561,7 +563,14 @@ function applyProfileForProject(profile: UserProfile | null, projectId: string |
   initAwareness();
 }
 
-const PROJECT_META_KEYS = ['name', 'description', 'targetLaunchDate', 'members', 'createdAt'] as const;
+const PROJECT_META_KEYS = [
+  'name',
+  'description',
+  'targetLaunchDate',
+  'members',
+  'createdAt',
+  'sharePlanDocBodyByDefault'
+] as const;
 
 function projectMetaEntries(project: ProjectData): Record<(typeof PROJECT_META_KEYS)[number], string> {
   return {
@@ -569,7 +578,8 @@ function projectMetaEntries(project: ProjectData): Record<(typeof PROJECT_META_K
     description: project.description,
     targetLaunchDate: project.targetLaunchDate,
     members: JSON.stringify(project.members),
-    createdAt: project.createdAt
+    createdAt: project.createdAt,
+    sharePlanDocBodyByDefault: project.settings?.sharePlanDocBodyByDefault ? 'true' : 'false'
   };
 }
 
@@ -586,7 +596,7 @@ function writeProjectMeta(project: ProjectData): void {
 }
 
 /** Project fields found in the room's meta, validated; null when the room has none yet. */
-function readRemoteProjectMeta(): Partial<ProjectData> | null {
+function readRemoteProjectMeta(baseSettings?: ProjectSettings): Partial<ProjectData> | null {
   const name = yMetaMap.get('name');
   if (typeof name !== 'string' || !name.trim()) return null;
   const meta: Partial<ProjectData> = { name: name.trim().slice(0, 200) };
@@ -596,6 +606,13 @@ function readRemoteProjectMeta(): Partial<ProjectData> | null {
   if (typeof target === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(target)) meta.targetLaunchDate = target;
   const createdAt = yMetaMap.get('createdAt');
   if (typeof createdAt === 'string') meta.createdAt = createdAt.slice(0, 40);
+  const sharePlanDocBody = yMetaMap.get('sharePlanDocBodyByDefault');
+  if (sharePlanDocBody === 'true' || sharePlanDocBody === 'false') {
+    meta.settings = {
+      ...(baseSettings ?? { calendarMode: 'calendar', autoCascade: true }),
+      sharePlanDocBodyByDefault: sharePlanDocBody === 'true'
+    };
+  }
   try {
     const members = JSON.parse(yMetaMap.get('members') || '[]');
     if (Array.isArray(members)) {
@@ -997,8 +1014,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       const handleMetaChanged = (_event: unknown, transaction: { local: boolean }) => {
         if (transaction.local) return;
         const { currentProject } = get();
-        const remote = readRemoteProjectMeta();
-        if (!currentProject || !remote || !remoteMetaDiffers(currentProject, remote)) return;
+        if (!currentProject) return;
+        const remote = readRemoteProjectMeta(currentProject.settings);
+        if (!remote || !remoteMetaDiffers(currentProject, remote)) return;
         persistProjectState(get, set, { ...currentProject, ...remote, updatedAt: getTodayStr() });
       };
 
@@ -1014,7 +1032,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       onRoomSynced((room) => {
         const { currentProject, milestones, userProfile } = get();
         if (!currentProject?.sync || currentProject.sync.room !== room) return;
-        const remote = readRemoteProjectMeta();
+        const remote = readRemoteProjectMeta(currentProject.settings);
         if (readYMilestones().length === 0 && milestones.length > 0) {
           runLocalYjsTransaction(() => {
             writeYMilestones(milestones, 'replace');
@@ -1214,18 +1232,31 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         'X-Hotaru-Room': link.room
       };
       if (server.token) headers.Authorization = `Bearer ${server.token}`;
-      const res = await universalFetch(`${baseUrl}/api/integrations/config`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          github: { token: integrationSettings.github.token, repo: integrationSettings.github.repo },
-          notion: { token: integrationSettings.notion.token, databaseId: integrationSettings.notion.databaseId },
-          ...(userProfile?.nickname ? { currentUserName: userProfile.nickname } : {}),
-          projectName: currentProject.name,
-          targetLaunchDate: currentProject.targetLaunchDate
-        })
-      });
-      if (!res.ok) return { ok: false, message: `서버 저장 실패 (HTTP ${res.status})` };
+      const res = await fetchWithTimeout(
+        `${baseUrl}/api/integrations/config`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            github: { token: integrationSettings.github.token, repo: integrationSettings.github.repo },
+            notion: { token: integrationSettings.notion.token, databaseId: integrationSettings.notion.databaseId },
+            ...(userProfile?.nickname ? { currentUserName: userProfile.nickname } : {}),
+            projectName: currentProject.name,
+            targetLaunchDate: currentProject.targetLaunchDate
+          })
+        },
+        10000
+      );
+      if (!res.ok) {
+        if (res.status === 401) return { ok: false, message: 'API Token이 서버와 일치하지 않습니다. (HTTP 401)' };
+        if (res.status === 403) return { ok: false, message: '서버가 이 앱의 접속을 허용하지 않습니다. (HTTP 403)' };
+        let detail = '';
+        try {
+          const errBody = await res.json();
+          if (typeof errBody?.error === 'string' && errBody.error.trim()) detail = `: ${errBody.error.trim()}`;
+        } catch {}
+        return { ok: false, message: `서버 저장 실패 (HTTP ${res.status})${detail}` };
+      }
       return { ok: true, message: `'${server.name}' 서버에 GitHub/Notion 연동 설정을 저장했습니다.` };
     } catch (err: any) {
       return { ok: false, message: err?.message || '원격 서버에 연동 설정을 저장하지 못했습니다.' };
@@ -2956,6 +2987,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     const repoRoot = currentProject ? getPlanRepoRoot(currentProject.id) : null;
     if (!repoRoot) return { success: false, message: '저장소 폴더를 먼저 지정하세요.' };
 
+    const shareBodyByDefault = currentProject?.settings?.sharePlanDocBodyByDefault ?? false;
     const added: PlanDocLink[] = [];
     const failed: string[] = [];
     for (const relativePath of relativePaths) {
@@ -2963,7 +2995,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         const file = await readPlanMarkdown(repoRoot, relativePath);
         added.push({
           path: relativePath,
-          shareBody: true,
+          shareBody: shareBodyByDefault,
           ...summarizePlanMarkdown(file.content),
           sourceModifiedMs: file.modifiedMs,
           refreshedBy: userProfile?.nickname,
