@@ -42,7 +42,8 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "resources/server/*.cjs"
+      "resources/server/*.cjs",
+      "resources/cloudflare/*.mjs"
     ],
     "externalBin": [
       "binaries/hotaru-node"

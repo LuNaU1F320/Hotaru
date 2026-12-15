@@ -58,6 +58,7 @@ import { computeMilestoneSyncHash, createBaseSnapshot } from '../integrations/br
 import { ydoc, yMilestonesMap, yPlanDocsMap, yMetaMap, readYMilestones, writeYMilestones } from '../crdt/ydoc';
 import {
   LOCAL_SERVER_ID,
+  NONE_SERVER_ID,
   loadServerBookmarks,
   projectIdFromRoom,
   resolveServer,
@@ -171,6 +172,8 @@ interface MilestoneStoreState {
   removeServerBookmark: (id: string) => void;
   /** Moves the open project to another server (same room name). */
   setProjectServer: (serverId: string) => void;
+  /** Explicitly pushes GitHub/Notion integration tokens to the project's remote (e.g. Cloudflare) server. */
+  pushIntegrationsToRemoteServer: () => Promise<{ ok: boolean; message: string }>;
   /** Opens a project a server holds, creating a local copy the first time. */
   joinServerProject: (serverId: string, summary: ServerProjectSummary) => void;
   logout: () => void;
@@ -449,6 +452,11 @@ function localServerToken(get: StoreGet): string {
 function connectProjectRoom(get: StoreGet, project: ProjectData): void {
   const link = project.sync;
   if (!link) return;
+  if (link.serverId === NONE_SERVER_ID) {
+    activateRoom({ room: link.room, serverUrl: undefined, persist: true });
+    applyProfileForProject(get().userProfile, project.id);
+    return;
+  }
   const server = resolveServer(link.serverId, get().serverBookmarks, localServerToken(get));
   activateRoom({ room: link.room, serverUrl: server?.url, token: server?.token, persist: true });
   applyProfileForProject(get().userProfile, project.id);
@@ -1090,9 +1098,29 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   removeServerBookmark: (id: string) => {
-    const next = get().serverBookmarks.filter(b => b.id !== id);
-    saveServerBookmarks(next);
-    set({ serverBookmarks: next });
+    const { serverBookmarks, projects, currentProject } = get();
+    const nextBookmarks = serverBookmarks.filter(b => b.id !== id);
+    saveServerBookmarks(nextBookmarks);
+    const affected = projects.some(p => p.sync?.serverId === id);
+    if (!affected) {
+      set({ serverBookmarks: nextBookmarks });
+      return;
+    }
+    const nextProjects = projects.map(p =>
+      p.sync?.serverId === id ? { ...p, sync: { ...p.sync, serverId: NONE_SERVER_ID, syncedOnce: false } } : p
+    );
+    try {
+      localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(nextProjects));
+    } catch {}
+    const nextCurrent =
+      currentProject?.sync?.serverId === id
+        ? nextProjects.find(p => p.id === currentProject.id) || currentProject
+        : currentProject;
+    set({ serverBookmarks: nextBookmarks, projects: nextProjects, currentProject: nextCurrent });
+    if (nextCurrent && currentProject?.sync?.serverId === id) {
+      set({ isSyncConnected: false });
+      connectProjectRoom(get, nextCurrent);
+    }
   },
 
   setProjectServer: (serverId: string) => {
@@ -1100,7 +1128,41 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     if (!currentProject?.sync || currentProject.sync.serverId === serverId) return;
     const updated: ProjectData = { ...currentProject, sync: { ...currentProject.sync, serverId, syncedOnce: false } };
     persistProjectState(get, set, updated);
+    if (serverId === NONE_SERVER_ID) set({ isSyncConnected: false });
     connectProjectRoom(get, updated);
+  },
+
+  pushIntegrationsToRemoteServer: async () => {
+    const { currentProject, serverBookmarks, integrationSettings, userProfile } = get();
+    const link = currentProject?.sync;
+    if (!currentProject || !link || link.serverId === NONE_SERVER_ID) {
+      return { ok: false, message: '연결된 원격 서버가 없습니다.' };
+    }
+    const server = resolveServer(link.serverId, serverBookmarks, localServerToken(get));
+    if (!server) return { ok: false, message: '서버 정보를 찾을 수 없습니다.' };
+    try {
+      const baseUrl = getSyncHttpBaseUrl(server.url);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Hotaru-Room': link.room
+      };
+      if (server.token) headers.Authorization = `Bearer ${server.token}`;
+      const res = await universalFetch(`${baseUrl}/api/integrations/config`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          github: { token: integrationSettings.github.token, repo: integrationSettings.github.repo },
+          notion: { token: integrationSettings.notion.token, databaseId: integrationSettings.notion.databaseId },
+          ...(userProfile?.nickname ? { currentUserName: userProfile.nickname } : {}),
+          projectName: currentProject.name,
+          targetLaunchDate: currentProject.targetLaunchDate
+        })
+      });
+      if (!res.ok) return { ok: false, message: `서버 저장 실패 (HTTP ${res.status})` };
+      return { ok: true, message: `'${server.name}' 서버에 GitHub/Notion 연동 설정을 저장했습니다.` };
+    } catch (err: any) {
+      return { ok: false, message: err?.message || '원격 서버에 연동 설정을 저장하지 못했습니다.' };
+    }
   },
 
   joinServerProject: (serverId: string, summary: ServerProjectSummary) => {

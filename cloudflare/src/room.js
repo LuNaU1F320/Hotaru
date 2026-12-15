@@ -4,12 +4,17 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
-import { readMilestones } from '../../server/milestone-ydoc.mjs';
+import { readMilestones } from './shared/milestone-ydoc.mjs';
+import { assertValidPhase } from './shared/hotaru-core.mjs';
+import { flushDueDiscordUpdates } from './discord.js';
+import { createRoomBackend } from './room-backend.js';
+import { handleMcpWebRequest } from './mcp.js';
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 const COMPACT_AFTER_UPDATES = 100;
 const REGISTRY_DELAY_MS = 3000;
+const STORAGE_KEY_REGISTRY_AT = 'alarm:registrySyncAt';
 
 /** One project = one room: a Y.Doc kept in SQLite as a list of updates, served over hibernating WebSockets. */
 export class RoomDO extends DurableObject {
@@ -18,6 +23,16 @@ export class RoomDO extends DurableObject {
     this.doc = null;
     this.awareness = null;
     this.updateCount = 0;
+    this.lastNotionPreview = null;
+    this.backend = createRoomBackend(this);
+  }
+
+  /** Schedules the DO alarm for the earliest pending timestamp. */
+  async scheduleAlarm(targetTs) {
+    const existing = await this.ctx.storage.getAlarm();
+    if (!existing || targetTs < existing) {
+      await this.ctx.storage.setAlarm(targetTs);
+    }
   }
 
   loadDoc() {
@@ -39,7 +54,10 @@ export class RoomDO extends DurableObject {
       encoding.writeVarUint(enc, MESSAGE_SYNC);
       syncProtocol.writeUpdate(enc, update);
       this.broadcast(encoding.toUint8Array(enc));
-      this.ctx.storage.setAlarm(Date.now() + REGISTRY_DELAY_MS);
+      const syncAt = Date.now() + REGISTRY_DELAY_MS;
+      this.ctx.waitUntil(
+        this.ctx.storage.put(STORAGE_KEY_REGISTRY_AT, syncAt).then(() => this.scheduleAlarm(syncAt))
+      );
     });
 
     awareness.on('update', ({ added, updated, removed }, origin) => {
@@ -78,6 +96,122 @@ export class RoomDO extends DurableObject {
     }
   }
 
+  async readJson(request) {
+    const text = await request.text();
+    if (!text.trim()) return {};
+    return JSON.parse(text);
+  }
+
+  async handleApi(request, url) {
+    const pathname = url.pathname;
+    const method = request.method;
+
+    try {
+      if (pathname === '/mcp') {
+        return await handleMcpWebRequest(request, this.backend);
+      }
+      if (pathname === '/api/discord/config' && method === 'GET') {
+        return Response.json(await this.backend.getDiscordConfig());
+      }
+      if (pathname === '/api/discord/config' && method === 'POST') {
+        return Response.json(await this.backend.saveDiscordConfig(await this.readJson(request)));
+      }
+      if (pathname === '/api/discord/test' && method === 'POST') {
+        return Response.json(await this.backend.testDiscord());
+      }
+      if (pathname === '/api/discord/notify' && method === 'POST') {
+        return Response.json(await this.backend.notifyDiscord(await this.readJson(request)));
+      }
+      if (pathname === '/api/discord/task-setting' && method === 'POST') {
+        return Response.json({ milestone: await this.backend.setTaskNotification(await this.readJson(request)) });
+      }
+      if (pathname === '/api/integrations/status' && method === 'GET') {
+        return Response.json(await this.backend.getIntegrationsStatus());
+      }
+      if (pathname === '/api/integrations/config' && method === 'POST') {
+        return Response.json(await this.backend.saveIntegrationsConfig(await this.readJson(request)));
+      }
+      if (pathname === '/api/briefing' && method === 'GET') {
+        return Response.json({ markdown: await this.backend.getBriefingMarkdown() });
+      }
+      if (pathname === '/api/plan-doc-snapshot' && method === 'POST') {
+        const { milestoneId, path: docPath, snapshot } = await this.readJson(request);
+        if (
+          typeof milestoneId !== 'string' ||
+          typeof docPath !== 'string' ||
+          (snapshot !== null && (!snapshot || snapshot.path !== docPath || typeof snapshot.body !== 'string' || snapshot.body.length > 200000))
+        ) {
+          return Response.json({ error: '유효하지 않은 계획 문서 스냅샷입니다.' }, { status: 400 });
+        }
+        await this.backend.setPlanDocSnapshot(milestoneId, docPath, snapshot);
+        return Response.json({ ok: true });
+      }
+      if (pathname === '/api/milestones' && method === 'GET') {
+        let items = await this.backend.listMilestones();
+        const phaseParam = url.searchParams.get('phase');
+        if (phaseParam === 'unassigned') items = items.filter(m => !m.phase);
+        else if (phaseParam) {
+          assertValidPhase(phaseParam);
+          items = items.filter(m => m.phase === phaseParam);
+        }
+        const statusParam = url.searchParams.get('status');
+        if (statusParam) items = items.filter(m => m.status === statusParam);
+        const ownerParam = url.searchParams.get('owner');
+        if (ownerParam) {
+          const q = ownerParam.toLowerCase();
+          items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+        }
+        return Response.json({ milestones: items });
+      }
+      if (pathname === '/api/milestones/reorder' && method === 'POST') {
+        return Response.json(await this.backend.reorderMilestones(await this.readJson(request)));
+      }
+      if (pathname === '/api/milestones' && method === 'POST') {
+        return Response.json({ milestone: await this.backend.createMilestone(await this.readJson(request)) }, { status: 201 });
+      }
+      if (pathname === '/api/simulate' && method === 'POST') {
+        const body = await this.readJson(request);
+        return Response.json(await this.backend.simulateShift(body.milestoneId, Number(body.deltaDays || 0), body.mode || 'move'));
+      }
+      const milestoneMatch = pathname.match(/^\/api\/milestones\/([^/]+)$/);
+      if (milestoneMatch) {
+        const id = decodeURIComponent(milestoneMatch[1]);
+        if (method === 'PATCH') {
+          return Response.json(await this.backend.updateMilestone(id, await this.readJson(request)));
+        }
+        if (method === 'DELETE') {
+          return Response.json(await this.backend.deleteMilestone(id));
+        }
+      }
+      if (pathname === '/api/subtasks' && method === 'POST') {
+        return Response.json({ milestone: await this.backend.manageSubtask(await this.readJson(request)) });
+      }
+      if (pathname === '/api/blockers' && method === 'POST') {
+        return Response.json({ milestone: await this.backend.manageBlocker(await this.readJson(request)) });
+      }
+      if (pathname === '/api/github-issue-links' && method === 'POST') {
+        return Response.json({ milestone: await this.backend.manageGitHubIssueLinks(await this.readJson(request)) });
+      }
+      if (pathname === '/api/sync/github' && method === 'POST') {
+        return Response.json(await this.backend.syncGitHub(await this.readJson(request)));
+      }
+      if (pathname === '/api/sync/notion/preview' && method === 'POST') {
+        const body = await this.readJson(request);
+        return Response.json(await this.backend.syncNotion({ mode: 'preview_pull', policy: body.policy }));
+      }
+      if (pathname === '/api/sync/notion/apply' && method === 'POST') {
+        const body = await this.readJson(request);
+        return Response.json(await this.backend.syncNotion({ mode: 'apply_pull', selectedIds: body.selectedIds, policy: body.policy }));
+      }
+      if (pathname === '/api/sync/notion/push' && method === 'POST') {
+        return Response.json(await this.backend.syncNotion({ mode: 'push_app' }));
+      }
+      return Response.json({ error: 'Not found' }, { status: 404 });
+    } catch (err) {
+      return Response.json({ error: err?.message || 'Internal error' }, { status: 400 });
+    }
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const room = request.headers.get('x-hotaru-room') || '';
@@ -92,11 +226,16 @@ export class RoomDO extends DurableObject {
       await this.ctx.storage.deleteAll();
       this.doc = null;
       this.awareness = null;
+      this.lastNotionPreview = null;
       return new Response('deleted');
     }
 
-    if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
     if (room) await this.ctx.storage.put('room', room);
+
+    if (request.headers.get('Upgrade') !== 'websocket') {
+      return this.handleApi(request, url);
+    }
+
     this.loadDoc();
 
     const pair = new WebSocketPair();
@@ -158,8 +297,7 @@ export class RoomDO extends DurableObject {
     this.closeSocket(ws, 1011);
   }
 
-  /** Tells the project list about this room's name, member and milestone counts. */
-  async alarm() {
+  async syncRegistry() {
     this.loadDoc();
     const room = await this.ctx.storage.get('room');
     if (!room) return;
@@ -188,5 +326,39 @@ export class RoomDO extends DurableObject {
         updatedAt: new Date().toISOString()
       })
     });
+  }
+
+  /** Multiplexed alarm: handles both Registry summary sync and coalesced Discord update flushing. */
+  async alarm() {
+    const now = Date.now();
+    const nextTimes = [];
+
+    const registryAt = await this.ctx.storage.get(STORAGE_KEY_REGISTRY_AT);
+    if (typeof registryAt === 'number') {
+      if (registryAt <= now + 50) {
+        await this.ctx.storage.delete(STORAGE_KEY_REGISTRY_AT);
+        await this.syncRegistry();
+      } else {
+        nextTimes.push(registryAt);
+      }
+    } else {
+      // Fallback for alarms scheduled before multiplexed storage key existed.
+      await this.syncRegistry();
+    }
+
+    this.loadDoc();
+    const metaName = this.doc.getMap('meta').get('name');
+    const milestones = readMilestones(Y, this.doc.getMap('milestones'));
+    const nextDiscordAt = await flushDueDiscordUpdates(
+      this.ctx.storage,
+      this.ctx,
+      id => milestones.find(m => m.id === id),
+      typeof metaName === 'string' && metaName ? metaName : (await this.ctx.storage.get('room')) || 'Hotaru'
+    );
+    if (typeof nextDiscordAt === 'number') nextTimes.push(nextDiscordAt);
+
+    if (nextTimes.length > 0) {
+      await this.ctx.storage.setAlarm(Math.min(...nextTimes));
+    }
   }
 }

@@ -45,7 +45,7 @@ async function request(target: DiscordTarget, route: string, method: 'GET' | 'PO
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 404) throw new Error('이 서버는 디스코드 알림을 지원하지 않습니다. (이 PC의 내장 서버에서 지원합니다)');
+  if (res.status === 404) throw new Error('이 서버는 디스코드 알림을 지원하지 않습니다. 서버를 최신 버전으로 업데이트하세요.');
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
   return data;
 }

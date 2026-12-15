@@ -1,5 +1,6 @@
 import { RoomDO } from './room.js';
 import { RegistryDO } from './registry.js';
+import { renderAdminResponse } from './admin.js';
 
 export { RoomDO, RegistryDO };
 
@@ -35,8 +36,8 @@ function corsHeaders(request, env) {
   if (!origin || !allowedOrigins(env).has(origin)) return {};
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hotaru-Room',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hotaru-Room, Mcp-Session-Id, Accept',
     Vary: 'Origin'
   };
 }
@@ -45,15 +46,39 @@ function json(request, env, status, body) {
   return Response.json(body, { status, headers: corsHeaders(request, env) });
 }
 
+function withCors(request, env, response) {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(corsHeaders(request, env))) headers.set(k, v);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function resolveRoomParam(request, url) {
+  const fromHeader = (request.headers.get('X-Hotaru-Room') || '').trim();
+  const fromQuery = (url.searchParams.get('room') || '').trim();
+  return fromHeader || fromQuery;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const origin = request.headers.get('Origin');
-    if (origin && !allowedOrigins(env).has(origin)) return new Response('Forbidden origin', { status: 403 });
+    // Allow same-origin requests from /admin page as well as configured app origins.
+    if (origin && origin !== url.origin && !allowedOrigins(env).has(origin)) {
+      return new Response('Forbidden origin', { status: 403 });
+    }
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(request, env) });
 
+    if ((url.pathname === '/admin' || url.pathname === '/admin/') && request.method === 'GET') {
+      return renderAdminResponse();
+    }
+
     if (url.pathname === '/api/health') {
-      return json(request, env, 200, { ok: true, service: 'Hotaru Sync (Cloudflare)', authEnabled: Boolean(env.API_TOKEN) });
+      return json(request, env, 200, {
+        ok: true,
+        service: 'Hotaru Sync (Cloudflare)',
+        authEnabled: Boolean(env.API_TOKEN),
+        mcpEndpoint: '/mcp'
+      });
     }
 
     // Everything below needs the token. A server without a configured token refuses all requests.
@@ -75,11 +100,6 @@ export default {
 
     const registry = env.REGISTRY.get(env.REGISTRY.idFromName('registry'));
 
-    if (url.pathname === '/api/integrations/status') {
-      // The app uses this call to check the token; GitHub/Notion are not handled on this server.
-      return json(request, env, 200, { ok: true, githubConfigured: false, notionConfigured: false, cloudflare: true });
-    }
-
     if (url.pathname === '/api/projects' && request.method === 'GET') {
       const projects = await (await registry.fetch('https://registry/list')).json();
       return json(request, env, 200, { defaultRoom: '', projects });
@@ -95,6 +115,38 @@ export default {
       await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch('https://room/__delete');
       await registry.fetch('https://registry/delete', { method: 'POST', body: JSON.stringify({ room }) });
       return json(request, env, 200, { ok: true, deleted: room });
+    }
+
+    // Room-scoped endpoints (Discord, MCP, Milestones REST API, GitHub/Notion integrations)
+    const room = resolveRoomParam(request, url);
+    if (url.pathname === '/api/integrations/status' && request.method === 'GET' && !room) {
+      // Server probe without a room header: return basic status.
+      return json(request, env, 200, { ok: true, githubConfigured: false, notionConfigured: false, cloudflare: true });
+    }
+
+    const isRoomApi =
+      url.pathname === '/mcp' ||
+      url.pathname.startsWith('/api/discord/') ||
+      url.pathname.startsWith('/api/integrations/') ||
+      url.pathname.startsWith('/api/sync/') ||
+      url.pathname === '/api/briefing' ||
+      url.pathname === '/api/plan-doc-snapshot' ||
+      url.pathname === '/api/milestones' ||
+      url.pathname.startsWith('/api/milestones/') ||
+      url.pathname === '/api/simulate' ||
+      url.pathname === '/api/subtasks' ||
+      url.pathname === '/api/blockers' ||
+      url.pathname === '/api/github-issue-links';
+
+    if (isRoomApi) {
+      if (!ROOM_PATTERN.test(room)) {
+        return json(request, env, 400, { error: '유효한 방 이름(X-Hotaru-Room 헤더 또는 ?room= 쿼리)이 필요합니다.' });
+      }
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+      const forwarded = new Request(request);
+      forwarded.headers.set('x-hotaru-room', room);
+      const res = await stub.fetch(forwarded);
+      return withCors(request, env, res);
     }
 
     return json(request, env, 404, { error: 'Not found' });

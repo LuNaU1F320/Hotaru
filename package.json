@@ -18,6 +18,8 @@
     "sync-server": "node server/sync-server.js",
     "server": "node server/sync-server.js",
     "mcp": "node mcp/hotaru-mcp-server.mjs",
+    "cloudflare:setup": "node cloudflare/scripts/setup.mjs",
+    "cloudflare:sync-shared": "node scripts/sync-cloudflare-shared.mjs",
     "test": "vitest run --config config/vite.config.ts"
   },
   "dependencies": {

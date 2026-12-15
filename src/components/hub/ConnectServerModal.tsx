@@ -11,7 +11,8 @@ interface ConnectServerModalProps {
 }
 
 export const ConnectServerModal: React.FC<ConnectServerModalProps> = ({ isOpen, onClose }) => {
-  const { serverBookmarks, addServerBookmark, removeServerBookmark, joinServerProject } = useMilestoneStore();
+  const { projects, serverBookmarks, addServerBookmark, removeServerBookmark, joinServerProject } = useMilestoneStore();
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
   const [invite, setInvite] = useState('');
   const [name, setName] = useState('');
@@ -149,30 +150,64 @@ export const ConnectServerModal: React.FC<ConnectServerModalProps> = ({ isOpen, 
                 <div className="space-y-1.5">
                   <label className="text-[11px] font-bold text-slate-700">저장된 서버</label>
                   <div className="space-y-1">
-                    {serverBookmarks.map(b => (
-                      <div
-                        key={b.id}
-                        className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 hover:border-indigo-300 transition-colors"
-                      >
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => useBookmark(b.id)}
-                          className="min-w-0 flex-1 text-left cursor-pointer"
+                    {serverBookmarks.map(b => {
+                      const linkedCount = projects.filter(p => p.sync?.serverId === b.id).length;
+                      const confirming = confirmRemoveId === b.id;
+                      return (
+                        <div
+                          key={b.id}
+                          className="rounded-xl border border-slate-200 hover:border-indigo-300 transition-colors overflow-hidden"
                         >
-                          <span className="block text-xs font-bold text-slate-800 truncate">{b.name}</span>
-                          <span className="block text-[11px] font-mono text-slate-500 truncate">{b.url}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeServerBookmark(b.id)}
-                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                          aria-label="서버 삭제"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex items-center gap-2 px-3 py-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => useBookmark(b.id)}
+                              className="min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <span className="block text-xs font-bold text-slate-800 truncate">{b.name}</span>
+                              <span className="block text-[11px] font-mono text-slate-500 truncate">{b.url}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (linkedCount > 0) setConfirmRemoveId(confirming ? null : b.id);
+                                else removeServerBookmark(b.id);
+                              }}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              aria-label="서버 삭제"
+                              title="저장된 서버 목록에서 삭제"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {confirming && (
+                            <div className="px-3 py-2 bg-rose-50 border-t border-rose-100 flex items-center justify-between gap-2 text-[11px] text-rose-700">
+                              <span>연결된 프로젝트 {linkedCount}개가 로컬 전용으로 전환됩니다.</span>
+                              <div className="flex gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveId(null)}
+                                  className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 font-semibold cursor-pointer"
+                                >
+                                  취소
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    removeServerBookmark(b.id);
+                                    setConfirmRemoveId(null);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer"
+                                >
+                                  삭제
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

@@ -36,5 +36,7 @@ export function useDiscordConfig() {
     void reload();
   }, [reload]);
 
-  return { config, error, target, isHost: link?.serverId === LOCAL_SERVER_ID, reload, setConfig };
+  // Single API_TOKEN model: editing is available on both the bundled server and Cloudflare servers that support /api/discord/config.
+  const canEdit = Boolean(target && (link?.serverId === LOCAL_SERVER_ID || config !== null));
+  return { config, error, target, isHost: canEdit, reload, setConfig };
 }

@@ -6,9 +6,11 @@ import { build } from 'esbuild';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..', '..');
 const outServerDir = path.join(rootDir, 'src-tauri', 'resources', 'server');
+const outCloudflareDir = path.join(rootDir, 'src-tauri', 'resources', 'cloudflare');
 const binariesDir = path.join(rootDir, 'src-tauri', 'binaries');
 
 fs.mkdirSync(outServerDir, { recursive: true });
+fs.mkdirSync(outCloudflareDir, { recursive: true });
 fs.mkdirSync(binariesDir, { recursive: true });
 
 const commonBuildOptions = {
@@ -41,6 +43,21 @@ fs.copyFileSync(
   path.join(outServerDir, 'hotaru-mcp-server.cjs'),
   path.join(outServerDir, 'horizon-mcp-server.cjs')
 );
+
+// Bundle the Cloudflare Worker as a single self-contained ESM module for Tauri one-click deploy.
+await build({
+  entryPoints: [path.join(rootDir, 'cloudflare', 'src', 'index.js')],
+  outfile: path.join(outCloudflareDir, 'worker.mjs'),
+  bundle: true,
+  platform: 'browser',
+  target: 'es2022',
+  format: 'esm',
+  conditions: ['workerd', 'worker', 'browser'],
+  external: ['cloudflare:workers'],
+  minify: true,
+  sourcemap: false,
+  logLevel: 'info'
+});
 
 if (process.platform === 'win32') {
   const targetTriple = 'x86_64-pc-windows-msvc';

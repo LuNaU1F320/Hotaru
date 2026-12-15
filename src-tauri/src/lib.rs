@@ -1,3 +1,5 @@
+mod cloudflare_deploy;
+
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -630,7 +632,9 @@ pub fn run() {
             read_plan_markdown,
             read_gantt_file,
             write_gantt_file,
-            get_startup_gantt_path
+            get_startup_gantt_path,
+            cloudflare_deploy::cf_list_accounts,
+            cloudflare_deploy::cf_deploy_worker
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

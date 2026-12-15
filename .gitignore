@@ -21,6 +21,7 @@ secrets.local.json
 src-tauri/target/
 src-tauri/binaries/
 src-tauri/resources/server/
+src-tauri/resources/cloudflare/
 release/
 release-artifacts/
 

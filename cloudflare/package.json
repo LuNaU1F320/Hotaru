@@ -7,7 +7,15 @@
   "scripts": {
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy",
+    "setup": "node scripts/setup.mjs",
     "test:e2e": "node test/e2e.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "lib0": "^0.2.104",
+    "y-protocols": "^1.0.6",
+    "yjs": "^13.6.23",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

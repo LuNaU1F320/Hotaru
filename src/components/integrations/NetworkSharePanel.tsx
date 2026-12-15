@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { Check, Cloud, Copy, Globe, Network, Server } from 'lucide-react';
+import { Check, ClipboardPaste, Cloud, Copy, ExternalLink, Eye, EyeOff, Globe, Network, Rocket, Server } from 'lucide-react';
+import {
+  CLOUDFLARE_CREATE_TOKEN_URL,
+  CloudflareAccountInfo,
+  CloudflareDeployResult,
+  deployCloudflareWorker,
+  generateRandomApiToken,
+  isTauriDesktop,
+  listCloudflareAccounts
+} from '../../services/cloudflareDeploy';
+import { openExternalUrl } from '../../utils/externalLink';
+import { useMilestoneStore } from '../../store/useMilestoneStore';
 
 interface NetworkSharePanelProps {
   port: string;
@@ -10,6 +21,7 @@ interface NetworkSharePanelProps {
 }
 
 const INSTALL_COMMAND = 'winget install --id Cloudflare.cloudflared';
+const SETUP_COMMAND = 'npm run cloudflare:setup';
 const MODE_KEY = 'hotaru_host_mode_v1';
 
 type HostMode = 'tailscale' | 'tunnel' | 'workers';
@@ -33,17 +45,9 @@ const MODES: { id: HostMode; title: string; icon: React.ReactNode; summary: stri
     id: 'workers',
     title: 'Cloudflare 서버',
     icon: <Cloud className="w-3.5 h-3.5" />,
-    summary: '호스트 PC 없이 상시 접속 (무료 계정 1개)',
-    limit: '디스코드 알림, MCP, 서버 쪽 GitHub/Notion은 아직 없음'
+    summary: '호스트 PC 없이 상시 접속 · 디스코드·MCP·웹 관리 지원',
+    limit: '무료 계정 1개 (일 10만 요청)'
   }
-];
-
-const DEPLOY_COMMANDS = [
-  'cd <Hotaru 폴더>\\cloudflare',
-  'npm install',
-  'npx wrangler login',
-  'npx wrangler secret put API_TOKEN',
-  'npx wrangler deploy'
 ];
 
 function readMode(): HostMode {
@@ -51,7 +55,7 @@ function readMode(): HostMode {
   return saved === 'tailscale' || saved === 'workers' ? saved : 'tunnel';
 }
 
-/** Host-side guide for sharing the bundled server through a Cloudflare Tunnel (no account needed for quick tunnels). */
+/** Host-side guide for sharing the bundled server or deploying the Cloudflare Workers sync server. */
 export const NetworkSharePanel: React.FC<NetworkSharePanelProps> = ({
   port,
   publicUrl,
@@ -59,7 +63,21 @@ export const NetworkSharePanel: React.FC<NetworkSharePanelProps> = ({
   copiedKey,
   onCopy
 }) => {
+  const addServerBookmark = useMilestoneStore(s => s.addServerBookmark);
   const [mode, setMode] = useState<HostMode>(readMode);
+
+  // Direct Cloudflare deploy state (in-memory only; CF API token is never persisted)
+  const [cfToken, setCfToken] = useState('');
+  const [showCfToken, setShowCfToken] = useState(false);
+  const [accounts, setAccounts] = useState<CloudflareAccountInfo[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
+  const [workerName, setWorkerName] = useState('hotaru-sync');
+  const [registerSubdomain, setRegisterSubdomain] = useState('');
+  const [cfBusy, setCfBusy] = useState<'accounts' | 'deploy' | null>(null);
+  const [cfError, setCfError] = useState<string | null>(null);
+  const [deployResult, setDeployResult] = useState<CloudflareDeployResult | null>(null);
+  const [bookmarked, setBookmarked] = useState(false);
+
   const runCommand = `cloudflared tunnel --url http://localhost:${port}`;
   const trimmed = publicUrl.trim();
   const looksValid =
@@ -68,6 +86,75 @@ export const NetworkSharePanel: React.FC<NetworkSharePanelProps> = ({
   const chooseMode = (next: HostMode) => {
     setMode(next);
     localStorage.setItem(MODE_KEY, next);
+  };
+
+  const selectedAccount = accounts.find(a => a.id === selectedAccountId) || null;
+  const desktopAvailable = isTauriDesktop();
+
+  const handleLoadAccounts = async (overrideToken?: string) => {
+    const tokenToUse = (overrideToken ?? cfToken).trim();
+    if (!tokenToUse) return;
+    setCfError(null);
+    setDeployResult(null);
+    setBookmarked(false);
+    setCfBusy('accounts');
+    try {
+      const list = await listCloudflareAccounts(tokenToUse);
+      setAccounts(list);
+      setSelectedAccountId(list[0]?.id || '');
+    } catch (err: any) {
+      setAccounts([]);
+      setSelectedAccountId('');
+      setCfError(typeof err === 'string' ? err : err?.message || 'Cloudflare 계정 조회에 실패했습니다.');
+    } finally {
+      setCfBusy(null);
+    }
+  };
+
+  const handlePasteAndCheck = async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setCfError('클립보드가 비어 있습니다. Cloudflare에서 생성한 토큰을 먼저 복사하세요.');
+        return;
+      }
+      setCfToken(text);
+      if (desktopAvailable) {
+        await handleLoadAccounts(text);
+      }
+    } catch {
+      setCfError('클립보드를 읽지 못했습니다. 입력 칸에 직접 붙여넣어 주세요.');
+    }
+  };
+
+  const handleDirectDeploy = async () => {
+    if (!selectedAccountId) return;
+    setCfError(null);
+    setBookmarked(false);
+    setCfBusy('deploy');
+    try {
+      const apiToken = generateRandomApiToken();
+      const result = await deployCloudflareWorker({
+        cfApiToken: cfToken,
+        accountId: selectedAccountId,
+        workerName: workerName.trim() || 'hotaru-sync',
+        apiToken,
+        registerSubdomain: selectedAccount?.subdomain ? undefined : registerSubdomain.trim()
+      });
+      setDeployResult(result);
+      // Clear the privileged Cloudflare API token immediately after deployment.
+      setCfToken('');
+    } catch (err: any) {
+      setCfError(typeof err === 'string' ? err : err?.message || 'Cloudflare 배포에 실패했습니다.');
+    } finally {
+      setCfBusy(null);
+    }
+  };
+
+  const handleAddDeployedBookmark = () => {
+    if (!deployResult) return;
+    addServerBookmark(workerName.trim() || 'Hotaru Cloudflare', deployResult.url, deployResult.apiToken);
+    setBookmarked(true);
   };
 
   const CommandRow = ({ id, text }: { id: string; text: string }) => (
@@ -187,39 +274,176 @@ export const NetworkSharePanel: React.FC<NetworkSharePanelProps> = ({
       )}
 
       {mode === 'workers' && (
-        <>
+        <div className="space-y-4">
           <p className="text-[11px] text-slate-600">
-            서버가 Cloudflare에서 상시로 돌아가므로 호스트 PC가 꺼져도 팀원이 접속할 수 있습니다. 서버를 올리는 호스트만 무료 Cloudflare 계정(카드 불필요)이 필요합니다. 처음이라면 저장소의 <span className="font-mono">cloudflare/README.md</span> 가이드를 먼저 읽어 보세요.
+            서버가 Cloudflare에서 상시로 돌아가므로 호스트 PC가 꺼져도 팀원이 접속할 수 있습니다. 실시간 동기화, 디스코드 알림, MCP(<span className="font-mono">/mcp</span>), 서버 쪽 GitHub/Notion 동기화, 웹 관리 화면(<span className="font-mono">/admin</span>)을 모두 지원합니다.
           </p>
-          <ol className="space-y-3 text-[11px] text-slate-700">
-            <li className="space-y-1">
-              <p className="font-bold">0. 준비 (처음 한 번)</p>
-              <p className="text-slate-500">
-                Node.js 설치, Cloudflare 가입, 대시보드의 Workers &amp; Pages를 한 번 열어 <span className="font-mono">workers.dev</span> 서브도메인 등록. 터미널은 관리자 권한이 아닌 일반 PowerShell로 여세요.
-              </p>
-            </li>
-            <li className="space-y-1.5">
-              <p className="font-bold">1. cloudflare 폴더에서 배포</p>
-              {DEPLOY_COMMANDS.map((c, i) => (
-                <CommandRow key={c} id={`cfw-${i}`} text={c} />
-              ))}
-              <p className="text-slate-500">
-                <span className="font-mono">secret put</span> 에서 입력하는 길고 무작위인 값이 API Token입니다. Cloudflare는 이 값을 다시 보여 주지 않으니 따로 저장해 두세요. 배포가 끝나면{' '}
-                <span className="font-mono">https://hotaru-sync.&lt;계정&gt;.workers.dev</span> 주소가 나옵니다.
-              </p>
-            </li>
-            <li className="space-y-1">
-              <p className="font-bold">2. 허브의 서버 접속에 그 주소와 토큰 추가</p>
-            </li>
-            <li className="space-y-1">
-              <p className="font-bold">3. 프로젝트 설정 &gt; 서버 연결에서 서버를 방금 추가한 서버로 바꾸고 초대 링크 전달</p>
-            </li>
-          </ol>
+
+          {/* Option C: Direct deploy from desktop app */}
+          <div className="p-3.5 rounded-xl bg-white border border-indigo-200 space-y-2.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
+                <Rocket className="w-3.5 h-3.5 text-indigo-600" />
+                앱에서 바로 배포 (권장 · 터미널 불필요)
+              </span>
+              {!desktopAvailable && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">
+                  데스크톱 앱 전용
+                </span>
+              )}
+            </div>
+            <p className="text-slate-500">
+              아래 <b>토큰 만들기</b> 버튼을 누르면 필요한 권한(Workers 편집 · 계정 조회)이 미리 채워진 Cloudflare 화면이 열립니다. 토큰 생성 후 복사해 붙여넣으면 서버 배포와 접속 토큰(API_TOKEN) 생성·등록까지 한 번에 끝납니다. 입력한 Cloudflare 토큰은 저장되지 않고 배포 직후 즉시 삭제됩니다.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(CLOUDFLARE_CREATE_TOKEN_URL)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                1. Cloudflare 토큰 만들기 (권한 자동 입력)
+              </button>
+              <button
+                type="button"
+                disabled={!desktopAvailable || cfBusy !== null}
+                onClick={() => void handlePasteAndCheck()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-40 text-slate-700 cursor-pointer"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                2. 클립보드 붙여넣기 &amp; 확인
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <div className="relative flex-1 min-w-0">
+                <input
+                  type={showCfToken ? 'text' : 'password'}
+                  value={cfToken}
+                  onChange={(e) => setCfToken(e.target.value)}
+                  placeholder="복사한 Cloudflare API Token 붙여넣기"
+                  autoComplete="off"
+                  disabled={!desktopAvailable || cfBusy !== null}
+                  className="w-full pl-3 pr-9 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCfToken(!showCfToken)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  aria-label="토큰 보기"
+                >
+                  {showCfToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={!desktopAvailable || !cfToken.trim() || cfBusy !== null}
+                onClick={() => void handleLoadAccounts()}
+                className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-black disabled:opacity-40 text-white cursor-pointer shrink-0"
+              >
+                {cfBusy === 'accounts' ? '확인 중...' : '계정 확인'}
+              </button>
+            </div>
+
+            {accounts.length > 0 && (
+              <div className="space-y-2 pt-1 border-t border-slate-100">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cloudflare 계정</label>
+                    <select
+                      value={selectedAccountId}
+                      onChange={(e) => setSelectedAccountId(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-xl"
+                    >
+                      {accounts.map(acc => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.name} {acc.subdomain ? `(${acc.subdomain}.workers.dev)` : '(서브도메인 미등록)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Worker 이름</label>
+                    <input
+                      type="text"
+                      value={workerName}
+                      onChange={(e) => setWorkerName(e.target.value)}
+                      placeholder="hotaru-sync"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                {selectedAccount && !selectedAccount.subdomain && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-amber-700 mb-1">
+                      새 workers.dev 서브도메인 이름 (처음 한 번)
+                    </label>
+                    <input
+                      type="text"
+                      value={registerSubdomain}
+                      onChange={(e) => setRegisterSubdomain(e.target.value)}
+                      placeholder="예: my-team-hotaru"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-amber-300 rounded-xl"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={cfBusy !== null || (!selectedAccount?.subdomain && !registerSubdomain.trim())}
+                  onClick={() => void handleDirectDeploy()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white cursor-pointer"
+                >
+                  <Rocket className="w-3.5 h-3.5" />
+                  {cfBusy === 'deploy' ? '배포 중...' : 'Cloudflare에 바로 배포'}
+                </button>
+              </div>
+            )}
+
+            {cfError && <p className="text-rose-600 font-medium">{cfError}</p>}
+
+            {deployResult && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2 text-emerald-900">
+                <p className="font-bold">
+                  배포 완료! {deployResult.healthOk ? '서버 정상 응답을 확인했습니다.' : '새 서브도메인은 최대 5분 뒤 열릴 수 있습니다.'}
+                </p>
+                <div className="space-y-1">
+                  <div className="font-semibold text-[11px]">서버 주소</div>
+                  <CommandRow id="cf-deployed-url" text={deployResult.url} />
+                </div>
+                <div className="space-y-1">
+                  <div className="font-semibold text-[11px]">생성된 API Token (꼭 따로 저장하세요)</div>
+                  <CommandRow id="cf-deployed-token" text={deployResult.apiToken} />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={bookmarked}
+                    onClick={handleAddDeployedBookmark}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white cursor-pointer"
+                  >
+                    {bookmarked ? '저장된 서버 목록에 추가됨' : '저장된 서버 목록에 바로 추가'}
+                  </button>
+                  <span className="text-[11px] font-mono text-emerald-800">관리 화면: {deployResult.adminUrl}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Option A: 1-line terminal setup wizard */}
+          <div className="space-y-1.5 text-[11px] text-slate-700">
+            <p className="font-bold">터미널 원클릭 설치 마법사 (한 줄 실행)</p>
+            <CommandRow id="cfw-setup" text={SETUP_COMMAND} />
+            <p className="text-slate-500">
+              로그인, 접속 토큰 생성·등록, 배포, 상태 확인까지 한 번에 진행합니다. 자세한 안내와 브라우저 Deploy 버튼은 <span className="font-mono">cloudflare/README.md</span>를 참고하세요.
+            </p>
+          </div>
+
           <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-500">
             <li>이 PC의 내장 서버는 이 방식에서 쓰지 않습니다. 위의 공유 주소 설정도 필요 없습니다.</li>
-            <li>디스코드 알림, MCP, 서버 쪽 GitHub/Notion 동기화는 이 서버에서 아직 동작하지 않습니다.</li>
+            <li>배포 후 프로젝트 설정 &gt; 서버 연결에서 서버를 변경하고 초대 링크를 팀원에게 전달하세요.</li>
           </ul>
-        </>
+        </div>
       )}
     </div>
   );
