@@ -6,6 +6,7 @@
  * to the live Hotaru Tailscale Sync & Y.Doc Bridge (:38124).
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerHotaruMcpTools } from './mcp-tools.mjs';
@@ -13,11 +14,13 @@ import { registerHotaruMcpTools } from './mcp-tools.mjs';
 const SERVER_URL = (process.env.HOTARU_SERVER_URL || process.env.HORIZON_SERVER_URL || 'http://127.0.0.1:38124').replace(/\/$/, '');
 const ROOM = (process.env.HOTARU_ROOM || '').trim();
 const API_TOKEN = process.env.HOTARU_API_TOKEN || process.env.HORIZON_API_TOKEN || process.env.SYNC_API_TOKEN || '';
+const roomOverride = new AsyncLocalStorage();
 
 async function bridgeRequest(endpoint, method = 'GET', body) {
+  const activeRoom = (roomOverride.getStore() || ROOM || '').trim();
   const headers = {
     'Content-Type': 'application/json',
-    ...(ROOM ? { 'X-Hotaru-Room': ROOM } : {}),
+    ...(activeRoom ? { 'X-Hotaru-Room': activeRoom } : {}),
     ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {})
   };
   let res;
@@ -38,6 +41,12 @@ async function bridgeRequest(endpoint, method = 'GET', body) {
 }
 
 const remoteBackend = {
+  withRoom(room, fn) {
+    return roomOverride.run(room, fn);
+  },
+  async listProjects() {
+    return bridgeRequest('/api/projects');
+  },
   async listMilestones() {
     const data = await bridgeRequest('/api/milestones');
     return data.milestones || [];

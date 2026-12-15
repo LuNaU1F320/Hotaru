@@ -19,7 +19,27 @@ function errResult(message) {
   return { isError: true, content: [{ type: 'text', text: message }] };
 }
 
-function registerWorkerMcpTools(server, backend) {
+function registerWorkerMcpTools(server, backend, listProjects) {
+  server.registerTool(
+    'list_projects',
+    {
+      title: 'List Server Projects',
+      description: '현재 연결된 Cloudflare Hotaru 서버의 프로젝트(방) 목록을 조회합니다.',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        if (typeof listProjects !== 'function') {
+          return errResult('프로젝트 목록 조회가 지원되지 않습니다.');
+        }
+        const res = await listProjects();
+        return okResult(`서버 프로젝트 ${(res.projects || []).length}개 (현재 방: ${res.defaultRoom || '미지정'})`, res);
+      } catch (err) {
+        return errResult(`프로젝트 목록 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
   server.registerResource(
     'current-briefing',
     'hotaru://briefing/current',
@@ -411,13 +431,13 @@ function registerWorkerMcpTools(server, backend) {
 }
 
 /** Handles a stateless Streamable HTTP MCP request against a RoomDO backend. */
-export async function handleMcpWebRequest(request, backend) {
+export async function handleMcpWebRequest(request, backend, listProjects) {
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true
   });
   const server = new McpServer({ name: 'hotaru-cloudflare-mcp', version: '1.0.0' });
-  registerWorkerMcpTools(server, backend);
+  registerWorkerMcpTools(server, backend, listProjects);
   await server.connect(transport);
   try {
     return await transport.handleRequest(request);

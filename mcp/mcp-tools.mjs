@@ -6,6 +6,7 @@ const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검�
 const PHASE_LABELS = { prototype: '프로토타입', alpha: '알파', beta: '베타', release: '릴리즈' };
 const stageSchema = z.enum(MILESTONE_STAGES);
 const phaseSchema = z.enum(MILESTONE_PHASES);
+const roomSchema = z.string().optional().describe('대상 프로젝트 방 이름 (예: "hotaru-p-xxx"). list_projects로 확인 가능, 생략 시 기본 방 사용');
 
 function okResult(text, structured) {
   return {
@@ -25,6 +26,49 @@ function errResult(message) {
  * `backend` abstracts either direct in-process Y.Doc access (Streamable HTTP) or HTTP client calls (Stdio).
  */
 export function registerHotaruMcpTools(server, backend) {
+  const runInRoom = (room, fn) => {
+    const trimmed = typeof room === 'string' ? room.trim() : '';
+    return trimmed && typeof backend.withRoom === 'function' ? backend.withRoom(trimmed, fn) : fn();
+  };
+
+  const buildEmptyRoomHint = async (room) => {
+    if (typeof backend.listProjects !== 'function') return '';
+    try {
+      const info = await backend.listProjects();
+      const projects = (info?.projects || []).filter(p => p && p.milestoneCount > 0 && p.room !== room);
+      if (projects.length === 0) return '';
+      const list = projects.map(p => `${p.name || p.room} (room="${p.room}", 마일스톤 ${p.milestoneCount}개)`).join(', ');
+      return `\n\n> 참고: 현재 방에 마일스톤이 없습니다. 서버에 다른 프로젝트 방이 있습니다: ${list}. \`list_projects\`로 확인하거나 \`room\` 파라미터를 지정해 조회하세요.`;
+    } catch {
+      return '';
+    }
+  };
+
+  // 0. list_projects
+  server.registerTool(
+    'list_projects',
+    {
+      title: 'List Server Projects',
+      description: '현재 연결된 Hotaru 서버에 등록된 프로젝트(방) 목록과 기본 방을 조회합니다. 조회할 프로젝트 방 이름(room)을 확인할 때 호출하세요.',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        if (typeof backend.listProjects !== 'function') {
+          return errResult('이 서버 백엔드는 프로젝트 목록 조회를 지원하지 않습니다.');
+        }
+        const res = await backend.listProjects();
+        const projects = res?.projects || [];
+        return okResult(
+          `서버 프로젝트 ${projects.length}개 (기본 방: ${res?.defaultRoom || '미지정'})`,
+          res
+        );
+      } catch (err) {
+        return errResult(`프로젝트 목록 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
   // Resource 1: Current Briefing
   server.registerResource(
     'current-briefing',
@@ -67,44 +111,51 @@ export function registerHotaruMcpTools(server, backend) {
       description: '프로젝트 전체 요약 브리핑(Critical Path, 미해결 블로커, 금주 마감, 우선 작업 큐) 또는 특정 마일스톤 상세 브리핑을 조회합니다. 작업 시작 시 가장 먼저 호출하세요.',
       inputSchema: {
         milestoneId: z.string().optional().describe('특정 마일스톤 ID (예: "M1"). 생략 시 프로젝트 전체 브리핑 반환'),
-        format: z.enum(['markdown', 'json']).optional().default('markdown').describe('출력 형식')
+        format: z.enum(['markdown', 'json']).optional().default('markdown').describe('출력 형식'),
+        room: roomSchema
       }
     },
-    async ({ milestoneId, format }) => {
+    async ({ milestoneId, format, room }) => {
       try {
-        if (milestoneId) {
-          const milestones = await backend.listMilestones();
-          const m = milestones.find(item => item.id === milestoneId);
-          if (!m) {
-            return errResult(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 사용 가능한 ID: ${milestones.map(x => x.id).join(', ') || '없음'}`);
+        return await runInRoom(room, async () => {
+          if (milestoneId) {
+            const milestones = await backend.listMilestones();
+            const m = milestones.find(item => item.id === milestoneId);
+            if (!m) {
+              const hint = milestones.length === 0 ? await buildEmptyRoomHint(room) : '';
+              return errResult(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 사용 가능한 ID: ${milestones.map(x => x.id).join(', ') || '없음'}${hint}`);
+            }
+            if (format === 'json') return okResult(JSON.stringify(m, null, 2));
+            const md = [
+              `# [${m.id}] ${m.title}`,
+              `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}`,
+              `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
+              m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
+              `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
+              ...(m.subtasks || []).map(s => `- [${s.done ? 'x' : ' '}] (${s.id}) ${s.title}`),
+              `\n## ⚠️ 블로커 (${(m.blockers || []).filter(b => !b.resolved).length} 미해결)`,
+              ...(m.blockers || []).map(b => `- [${b.resolved ? '해결' : b.tag}] (${b.id}) ${b.category}: ${b.message} (@${b.mention})`),
+              m.githubIssueUrl ? `\n## 🔗 GitHub\n- 대표 이슈(동기화): #${m.githubIssueNumber} ${m.githubIssueUrl}` : '',
+              ...((m.linkedGitHubIssues || []).length > 0
+                ? [
+                    `\n## 🔗 연결된 GitHub 이슈 (${m.linkedGitHubIssues.length})`,
+                    ...m.linkedGitHubIssues.map(i => `- [${i.state}] ${i.repo}#${i.number} ${i.title} (${i.url})`)
+                  ]
+                : [])
+            ].filter(Boolean).join('\n');
+            return okResult(md);
           }
-          if (format === 'json') return okResult(JSON.stringify(m, null, 2));
-          const md = [
-            `# [${m.id}] ${m.title}`,
-            `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}`,
-            `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
-            m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
-            `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
-            ...(m.subtasks || []).map(s => `- [${s.done ? 'x' : ' '}] (${s.id}) ${s.title}`),
-            `\n## ⚠️ 블로커 (${(m.blockers || []).filter(b => !b.resolved).length} 미해결)`,
-            ...(m.blockers || []).map(b => `- [${b.resolved ? '해결' : b.tag}] (${b.id}) ${b.category}: ${b.message} (@${b.mention})`),
-            m.githubIssueUrl ? `\n## 🔗 GitHub\n- 대표 이슈(동기화): #${m.githubIssueNumber} ${m.githubIssueUrl}` : '',
-            ...((m.linkedGitHubIssues || []).length > 0
-              ? [
-                  `\n## 🔗 연결된 GitHub 이슈 (${m.linkedGitHubIssues.length})`,
-                  ...m.linkedGitHubIssues.map(i => `- [${i.state}] ${i.repo}#${i.number} ${i.title} (${i.url})`)
-                ]
-              : [])
-          ].filter(Boolean).join('\n');
-          return okResult(md);
-        }
 
-        if (format === 'json') {
+          if (format === 'json') {
+            const milestones = await backend.listMilestones();
+            const hint = milestones.length === 0 ? await buildEmptyRoomHint(room) : '';
+            return okResult(JSON.stringify({ count: milestones.length, milestones }, null, 2) + hint);
+          }
           const milestones = await backend.listMilestones();
-          return okResult(JSON.stringify({ count: milestones.length, milestones }, null, 2));
-        }
-        const markdown = await backend.getBriefingMarkdown();
-        return okResult(markdown);
+          const markdown = await backend.getBriefingMarkdown();
+          const hint = milestones.length === 0 ? await buildEmptyRoomHint(room) : '';
+          return okResult(markdown + hint);
+        });
       } catch (err) {
         return errResult(`브리핑 조회 실패: ${err.message}`);
       }
@@ -124,32 +175,37 @@ export function registerHotaruMcpTools(server, backend) {
         owner: z.string().optional().describe('담당자 이름(부분 일치)'),
         hasActiveBlocker: z.boolean().optional().describe('미해결 블로커 존재 여부'),
         dueBefore: z.string().optional().describe('종료일 상한 (YYYY-MM-DD)'),
-        dueAfter: z.string().optional().describe('시작일 하한 (YYYY-MM-DD)')
+        dueAfter: z.string().optional().describe('시작일 하한 (YYYY-MM-DD)'),
+        room: roomSchema
       }
     },
-    async (filters) => {
+    async ({ room, ...filters }) => {
       try {
-        let items = (await backend.listMilestones()).map(m => ({ ...m, stage: deriveStage(m) }));
-        if (filters.status) items = items.filter(m => m.status === filters.status);
-        if (filters.stage) items = items.filter(m => m.stage === filters.stage);
-        if (filters.phase) {
-          items = filters.phase === 'unassigned'
-            ? items.filter(m => !m.phase)
-            : items.filter(m => m.phase === filters.phase);
-        }
-        if (filters.owner) {
-          const q = filters.owner.toLowerCase();
-          items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
-        }
-        if (filters.hasActiveBlocker !== undefined) {
-          items = items.filter(m => {
-            const active = (m.blockers || []).some(b => !b.resolved && b.tag === '블로커 발생');
-            return filters.hasActiveBlocker ? active : !active;
-          });
-        }
-        if (filters.dueBefore) items = items.filter(m => m.endDate <= filters.dueBefore);
-        if (filters.dueAfter) items = items.filter(m => m.startDate >= filters.dueAfter);
-        return okResult(`조회된 마일스톤 ${items.length}개`, items);
+        return await runInRoom(room, async () => {
+          const allItems = await backend.listMilestones();
+          let items = allItems.map(m => ({ ...m, stage: deriveStage(m) }));
+          if (filters.status) items = items.filter(m => m.status === filters.status);
+          if (filters.stage) items = items.filter(m => m.stage === filters.stage);
+          if (filters.phase) {
+            items = filters.phase === 'unassigned'
+              ? items.filter(m => !m.phase)
+              : items.filter(m => m.phase === filters.phase);
+          }
+          if (filters.owner) {
+            const q = filters.owner.toLowerCase();
+            items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+          }
+          if (filters.hasActiveBlocker !== undefined) {
+            items = items.filter(m => {
+              const active = (m.blockers || []).some(b => !b.resolved && b.tag === '블로커 발생');
+              return filters.hasActiveBlocker ? active : !active;
+            });
+          }
+          if (filters.dueBefore) items = items.filter(m => m.endDate <= filters.dueBefore);
+          if (filters.dueAfter) items = items.filter(m => m.startDate >= filters.dueAfter);
+          const hint = allItems.length === 0 ? await buildEmptyRoomHint(room) : '';
+          return okResult(`조회된 마일스톤 ${items.length}개${hint}`, items);
+        });
       } catch (err) {
         return errResult(`마일스톤 목록 조회 실패: ${err.message}`);
       }
@@ -175,15 +231,16 @@ export function registerHotaruMcpTools(server, backend) {
         predecessors: z.array(z.string()).optional().default([]),
         briefing: z.string().optional().default('').describe('작업 브리핑 및 핵심 목표'),
         syncToGitHub: z.boolean().optional().default(false),
-        syncToNotion: z.boolean().optional().default(false)
+        syncToNotion: z.boolean().optional().default(false),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
         if (args.startDate > args.endDate) {
           return errResult(`날짜 오류: startDate(${args.startDate})가 endDate(${args.endDate})보다 늦습니다. endDate를 ${args.startDate} 이후로 수정하세요.`);
         }
-        const created = await backend.createMilestone(args);
+        const created = await runInRoom(room, () => backend.createMilestone(args));
         const notes = [];
         if (created.githubIssueNumber) notes.push(`GitHub #${created.githubIssueNumber}`);
         if (created.notionPageId) notes.push(`Notion 연동됨`);
@@ -207,12 +264,13 @@ export function registerHotaruMcpTools(server, backend) {
       inputSchema: {
         milestoneId: z.string().describe('기준 마일스톤 ID (예: "M2")'),
         deltaDays: z.number().int().describe('이동 일수 (양수=연기, 음수=앞당김)'),
-        mode: z.enum(['move', 'resize']).optional().default('move')
+        mode: z.enum(['move', 'resize']).optional().default('move'),
+        room: roomSchema
       }
     },
-    async ({ milestoneId, deltaDays, mode }) => {
+    async ({ milestoneId, deltaDays, mode, room }) => {
       try {
-        const sim = await backend.simulateShift(milestoneId, deltaDays, mode);
+        const sim = await runInRoom(room, () => backend.simulateShift(milestoneId, deltaDays, mode));
         return okResult(
           `Dry-Run 시뮬레이션: [${milestoneId}] ${deltaDays >= 0 ? `+${deltaDays}` : deltaDays}일(${mode}) 시 후행 ${Object.keys(sim.cascadeEffects).length}개 마일스톤 영향.`,
           sim
@@ -241,15 +299,16 @@ export function registerHotaruMcpTools(server, backend) {
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         briefing: z.string().optional(),
         predecessors: z.array(z.string()).optional(),
-        autoCascade: z.boolean().optional().default(true)
+        autoCascade: z.boolean().optional().default(true),
+        room: roomSchema
       }
     },
-    async ({ milestoneId, ...patch }) => {
+    async ({ milestoneId, room, ...patch }) => {
       try {
         if (patch.startDate && patch.endDate && patch.startDate > patch.endDate) {
           return errResult(`날짜 오류: startDate(${patch.startDate})가 endDate(${patch.endDate})보다 늦습니다.`);
         }
-        const res = await backend.updateMilestone(milestoneId, patch);
+        const res = await runInRoom(room, () => backend.updateMilestone(milestoneId, patch));
         return okResult(
           `[${milestoneId}] 수정 완료 (연쇄 조정 ${Object.keys(res.cascadeEffects || {}).length}건).`,
           res
@@ -271,12 +330,13 @@ export function registerHotaruMcpTools(server, backend) {
         beforeId: z.string().nullable().optional().describe('이 ID의 바로 앞(위)으로 이동 (null이면 맨 아래로 이동)'),
         targetIndex: z.number().int().min(0).optional().describe('이동할 0-based 행 인덱스'),
         deltaRows: z.number().int().optional().describe('상하 이동 칸 수 (음수=위로, 양수=아래로)'),
-        orderedIds: z.array(z.string()).optional().describe('전체 마일스톤 ID 순서 배열 (예: ["M3", "M1", "M2"])')
+        orderedIds: z.array(z.string()).optional().describe('전체 마일스톤 ID 순서 배열 (예: ["M3", "M1", "M2"])'),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
-        const res = await backend.reorderMilestones(args);
+        const res = await runInRoom(room, () => backend.reorderMilestones(args));
         const orderSummary = (res.milestones || []).map((m, idx) => ({
           index: idx,
           id: m.id,
@@ -370,12 +430,13 @@ export function registerHotaruMcpTools(server, backend) {
         action: z.enum(['add', 'toggle', 'delete']),
         subtaskId: z.string().optional().describe('toggle/delete 시 대상 subtask ID'),
         title: z.string().optional().describe('add 시 새 서브태스크 제목'),
-        done: z.boolean().optional().describe('toggle 시 완료 여부')
+        done: z.boolean().optional().describe('toggle 시 완료 여부'),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
-        const updated = await backend.manageSubtask(args);
+        const updated = await runInRoom(room, () => backend.manageSubtask(args));
         return okResult(`[${args.milestoneId}] 서브태스크 ${args.action} 완료.`, updated.subtasks);
       } catch (err) {
         return errResult(err.message);
@@ -397,12 +458,13 @@ export function registerHotaruMcpTools(server, backend) {
         category: z.string().optional().default('일정/의존성'),
         mention: z.string().optional().default('PM'),
         author: z.string().optional().describe('작성자. 생략 시 현재 앱에 접속한 계정(프로필 닉네임)'),
-        message: z.string().optional().describe('add 시 블로커 상세 내용')
+        message: z.string().optional().describe('add 시 블로커 상세 내용'),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
-        const updated = await backend.manageBlocker(args);
+        const updated = await runInRoom(room, () => backend.manageBlocker(args));
         return okResult(`[${args.milestoneId}] 블로커 ${args.action} 완료.`, updated.blockers);
       } catch (err) {
         return errResult(err.message);
@@ -419,13 +481,14 @@ export function registerHotaruMcpTools(server, backend) {
       inputSchema: {
         milestoneId: z.string(),
         action: z.enum(['link', 'unlink', 'refresh']),
-        issue: z.string().optional().describe('link/unlink 대상: "12", "#12", "owner/repo#12" 또는 이슈 URL. 번호만 쓰면 설정된 GitHub 저장소 기준')
+        issue: z.string().optional().describe('link/unlink 대상: "12", "#12", "owner/repo#12" 또는 이슈 URL. 번호만 쓰면 설정된 GitHub 저장소 기준'),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
         if (args.action !== 'refresh' && !args.issue) return errResult('link/unlink에는 issue가 필요합니다.');
-        const updated = await backend.manageGitHubIssueLinks(args);
+        const updated = await runInRoom(room, () => backend.manageGitHubIssueLinks(args));
         return okResult(`[${args.milestoneId}] 연결 이슈 ${args.action} 완료.`, updated.linkedGitHubIssues || []);
       } catch (err) {
         return errResult(err.message);

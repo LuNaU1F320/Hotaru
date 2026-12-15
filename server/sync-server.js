@@ -423,8 +423,24 @@ function queueDiscordUpdate(room, milestoneId, { actor, changes }) {
 // --- Cached Notion Preview Gate State ---
 let lastNotionPreview = null;
 
+function resolveDefaultMcpRoom() {
+  if (getMilestones(ROOM_NAME).length > 0) return ROOM_NAME;
+  const projectRooms = listProjectRooms().filter(p => p.room !== ROOM_NAME);
+  if (projectRooms.length === 1) return projectRooms[0].room;
+  return ROOM_NAME;
+}
+
 // --- Shared Backend Implementation for REST + Streamable HTTP MCP ---
 const backend = {
+  withRoom(room, fn) {
+    if (!ROOM_NAME_PATTERN.test(room)) throw new Error('유효하지 않은 room 이름입니다.');
+    return roomContext.run(room, fn);
+  },
+
+  async listProjects() {
+    return { defaultRoom: resolveDefaultMcpRoom(), projects: listProjectRooms() };
+  },
+
   async listMilestones() {
     return getMilestones();
   },
@@ -1089,7 +1105,7 @@ const mcpTransports = new Map();
 // The room a session was opened for; later requests of the session keep acting on it.
 const mcpSessionRooms = new Map();
 
-async function handleMcpRequest(req, res) {
+async function handleMcpRequest(req, res, hasExplicitRoom = false) {
   const sessionId = req.headers['mcp-session-id'];
   if (sessionId && mcpTransports.has(sessionId)) {
     const transport = mcpTransports.get(sessionId);
@@ -1100,7 +1116,7 @@ async function handleMcpRequest(req, res) {
 
   if (req.method === 'POST') {
     const body = await readJsonBody(req);
-    const sessionRoom = currentRoom();
+    const sessionRoom = hasExplicitRoom ? currentRoom() : resolveDefaultMcpRoom();
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sid) => {
@@ -1168,7 +1184,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/mcp') {
-      await handleMcpRequest(req, res);
+      const hasExplicitRoom = Boolean((url && url.searchParams.get('room')) || req.headers['x-hotaru-room']);
+      await handleMcpRequest(req, res, hasExplicitRoom);
       return;
     }
 

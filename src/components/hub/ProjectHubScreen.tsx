@@ -20,10 +20,12 @@ import {
   Wifi,
   WifiOff,
   Download,
-  FileCode2
+  FileCode2,
+  Server
 } from 'lucide-react';
 import { diffDays, getTodayStr } from '../../engine/dateUtils';
 import { getGanttFileDisplayName } from '../../services/ganttFile';
+import { LOCAL_SERVER_ID, LOCAL_SERVER_NAME, NONE_SERVER_ID, resolveServer } from '../../services/serverBookmarks';
 
 export const ProjectHubScreen: React.FC = () => {
   const {
@@ -36,7 +38,8 @@ export const ProjectHubScreen: React.FC = () => {
     importProjectFile,
     openGanttFileFromPath,
     logout,
-    isSyncConnected
+    isSyncConnected,
+    serverBookmarks
   } = useMilestoneStore();
   const { currentVersion, updateInfo, openModal: openUpdateModal } = useUpdaterStore();
 
@@ -291,6 +294,15 @@ export const ProjectHubScreen: React.FC = () => {
                 });
                 const progressPct = totalSub > 0 ? Math.round((doneSub / totalSub) * 100) : 0;
                 const dDay = proj.targetLaunchDate ? diffDays(today, proj.targetLaunchDate) : null;
+                const serverId = proj.sync?.serverId ?? LOCAL_SERVER_ID;
+                const resolvedServer = resolveServer(serverId, serverBookmarks);
+                const isRemoteServer = serverId !== LOCAL_SERVER_ID && serverId !== NONE_SERVER_ID;
+                const serverLabel =
+                  serverId === NONE_SERVER_ID
+                    ? '로컬 전용'
+                    : serverId === LOCAL_SERVER_ID
+                      ? LOCAL_SERVER_NAME
+                      : resolvedServer?.name || '원격 서버';
 
                 return (
                   <div
@@ -338,15 +350,31 @@ export const ProjectHubScreen: React.FC = () => {
                         )}
                       </div>
 
-                      {ganttFilePaths[proj.id] && (
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <div
-                          className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-slate-600"
-                          title={ganttFilePaths[proj.id]}
+                          className={`inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                            isRemoteServer
+                              ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                              : serverId === NONE_SERVER_ID
+                                ? 'bg-slate-50 border-slate-200 text-slate-500'
+                                : 'bg-emerald-50/70 border-emerald-200 text-emerald-700'
+                          }`}
+                          title={resolvedServer?.url || serverLabel}
                         >
-                          <FileCode2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                          <span className="truncate">{getGanttFileDisplayName(ganttFilePaths[proj.id])}</span>
+                          <Server className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{serverLabel}</span>
                         </div>
-                      )}
+
+                        {ganttFilePaths[proj.id] && (
+                          <div
+                            className="inline-flex items-center gap-1.5 max-w-full px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-slate-600"
+                            title={ganttFilePaths[proj.id]}
+                          >
+                            <FileCode2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                            <span className="truncate">{getGanttFileDisplayName(ganttFilePaths[proj.id])}</span>
+                          </div>
+                        )}
+                      </div>
 
                       {/* Progress Bar */}
                       <div className="space-y-1.5 pt-1">

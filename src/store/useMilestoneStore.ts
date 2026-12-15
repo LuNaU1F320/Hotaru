@@ -446,6 +446,57 @@ function persistProjectState(
   }
 }
 
+function mergePreservedProjectFields(
+  parsed: ProjectData,
+  targetId: string,
+  existing?: ProjectData | null
+): ProjectData {
+  return {
+    ...parsed,
+    id: targetId,
+    ...(existing?.sync ? { sync: existing.sync } : {}),
+    settings: {
+      ...parsed.settings,
+      ...(parsed.settings.integrations
+        ? {}
+        : existing?.settings?.integrations
+          ? { integrations: existing.settings.integrations }
+          : {})
+    }
+  };
+}
+
+function isRemoteSyncServer(sync?: ProjectSyncLink | null): boolean {
+  return Boolean(sync && sync.serverId !== LOCAL_SERVER_ID && sync.serverId !== NONE_SERVER_ID);
+}
+
+function ensureMemberForProfile(
+  members: TeamMember[],
+  profile: UserProfile | null,
+  projectId: string
+): TeamMember[] {
+  if (!profile) return members;
+  const effective = getEffectiveProfile(profile, projectId);
+  const nickname = effective.nickname.trim();
+  if (!nickname) return members;
+  const existingIdx = members.findIndex(m => m.name === nickname);
+  if (existingIdx >= 0) {
+    const cur = members[existingIdx];
+    const nextRole = effective.role?.trim() || cur.role;
+    const nextColor = effective.color || cur.color;
+    if (cur.role === nextRole && cur.color === nextColor) return members;
+    return members.map((m, i) => (i === existingIdx ? { ...m, role: nextRole, color: nextColor } : m));
+  }
+  return [
+    ...members,
+    {
+      name: nickname,
+      role: effective.role?.trim() || '팀원',
+      color: effective.color || '#4f46e5'
+    }
+  ];
+}
+
 function localServerToken(get: StoreGet): string {
   return get().integrationSettings.syncNetwork?.apiToken || getStoredSyncToken();
 }
@@ -961,7 +1012,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
       // First sync of a room: adopt the shared project meta, or seed an empty room from the local copy.
       onRoomSynced((room) => {
-        const { currentProject, milestones } = get();
+        const { currentProject, milestones, userProfile } = get();
         if (!currentProject?.sync || currentProject.sync.room !== room) return;
         const remote = readRemoteProjectMeta();
         if (readYMilestones().length === 0 && milestones.length > 0) {
@@ -969,9 +1020,12 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
             writeYMilestones(milestones, 'replace');
           });
         }
+        const baseMembers = remote?.members ?? currentProject.members;
+        const nextMembers = ensureMemberForProfile(baseMembers, userProfile, currentProject.id);
         persistProjectState(get, set, {
           ...currentProject,
           ...(remote ?? {}),
+          members: nextMembers,
           milestones,
           sync: { ...currentProject.sync, syncedOnce: true }
         });
@@ -1072,11 +1126,22 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
     applyProfileForProject(updated, projectId);
     const after = getEffectiveProfile(updated, projectId);
-    // The user's own member entry follows the name and color chosen for this project.
+    // The user's own member entry follows the name, role and color chosen for this project.
     const member = currentProject.members.find(m => m.name === before.nickname);
     const nameFree = after.nickname === before.nickname || !currentProject.members.some(m => m.name === after.nickname);
-    if (member && nameFree && (after.nickname !== before.nickname || after.color !== member.color)) {
-      get().updateTeamMember(before.nickname, { ...member, name: after.nickname, color: after.color });
+    if (member && nameFree && (after.nickname !== before.nickname || after.role !== member.role || after.color !== member.color)) {
+      get().updateTeamMember(before.nickname, {
+        ...member,
+        name: after.nickname,
+        role: after.role || member.role,
+        color: after.color
+      });
+    } else if (!member && after.nickname.trim() && !currentProject.members.some(m => m.name === after.nickname.trim())) {
+      get().addTeamMember({
+        name: after.nickname.trim(),
+        role: after.role?.trim() || '팀원',
+        color: after.color || '#4f46e5'
+      });
     }
   },
 
@@ -1258,7 +1323,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
     applyProjectToWorkspace(get, set, target);
 
-    if (isTauri() && getProjectGanttPath(projectId)) {
+    if (isTauri() && !isRemoteSyncServer(target.sync) && getProjectGanttPath(projectId)) {
       void get().reloadLinkedGanttFile(projectId);
     }
   },
@@ -1429,10 +1494,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         }
       }
 
-      const projectData: ProjectData = {
-        ...parsed,
-        id: targetId
-      };
+      const existingProject = projects.find(p => p.id === targetId);
+      const projectData = mergePreservedProjectFields(parsed, targetId, existingProject);
 
       const updatedPaths = setProjectGanttPath(projectData.id, file.path);
       lastKnownGanttState.set(normalizeGanttPathKey(file.path), {
@@ -1472,10 +1535,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           return { success: false, message: '올바른 .gantt 또는 .json 프로젝트 파일이 아닙니다.' };
         }
         const updatedPaths = setProjectGanttPath(currentProject.id, file.path);
-        const updatedProject: ProjectData = {
-          ...parsed,
-          id: currentProject.id
-        };
+        const updatedProject = mergePreservedProjectFields(parsed, currentProject.id, currentProject);
         lastKnownGanttState.set(normalizeGanttPathKey(file.path), {
           content: file.content,
           modifiedMs: file.modifiedMs
@@ -1546,10 +1606,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       const key = normalizeGanttPathKey(file.path);
       lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
 
-      const updatedProject: ProjectData = {
-        ...parsed,
-        id: targetId
-      };
+      const existingProject =
+        get().projects.find(p => p.id === targetId) ??
+        (get().currentProject?.id === targetId ? get().currentProject : null);
+      const updatedProject = mergePreservedProjectFields(parsed, targetId, existingProject);
 
       const isActiveProject = get().currentProject?.id === targetId;
       persistProjectState(
@@ -1576,6 +1636,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   refreshLinkedGanttIfChanged: async () => {
     const { currentProject, simulationMode } = get();
     if (!currentProject || simulationMode || !isTauri()) return;
+    if (isRemoteSyncServer(currentProject.sync)) return;
     if (pendingGanttSave && pendingGanttSave.projectId === currentProject.id) return;
 
     const filePath = getProjectGanttPath(currentProject.id);
@@ -1597,10 +1658,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       if (!parsed) return;
 
       lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
-      const updatedProject: ProjectData = {
-        ...parsed,
-        id: currentProject.id
-      };
+      const updatedProject = mergePreservedProjectFields(parsed, currentProject.id, currentProject);
       persistProjectState(get, set, updatedProject, {}, { saveGantt: false });
       applyProjectToWorkspace(get, set, updatedProject);
     } catch {
@@ -2217,19 +2275,22 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   addBlocker: (milestoneId: string, blockerData) => {
-    const { milestones, activeBlockerTag, userProfile } = get();
+    const { milestones, activeBlockerTag, userProfile, currentProject } = get();
     const target = milestones.find(m => m.id === milestoneId);
     if (!target) return;
 
     const now = new Date();
     const timeStr = `방금 (${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')})`;
+    const effectiveNickname = userProfile
+      ? getEffectiveProfile(userProfile, currentProject?.id).nickname.trim()
+      : '';
 
     const newBlocker: Blocker = {
       id: 'b-' + Date.now(),
       tag: blockerData.tag,
       category: blockerData.category,
       mention: blockerData.mention,
-      author: blockerData.author || userProfile?.nickname || '나',
+      author: blockerData.author || effectiveNickname || '미지정',
       message: blockerData.message,
       createdAt: timeStr,
       resolved: false
@@ -2954,7 +3015,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     if (!currentProject || simulationMode) return;
     const repoRoot = getPlanRepoRoot(currentProject.id);
     if (!repoRoot) return;
-    const author = userProfile?.nickname || '나';
+    const author = userProfile
+      ? getEffectiveProfile(userProfile, currentProject.id).nickname.trim() || '미지정'
+      : '미지정';
 
     const targets = get().milestones.filter(
       m => getPlanDocLinks(m).length > 0 && (!milestoneIds || milestoneIds.includes(m.id))

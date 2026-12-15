@@ -5,7 +5,8 @@ import { testGitHubConnection } from '../../integrations/githubClient';
 import { testNotionConnection } from '../../integrations/notionClient';
 import { generateProjectBriefingMarkdown } from '../../integrations/briefingFormatter';
 import { openExternalUrl } from '../../utils/externalLink';
-import { reconnectSyncServer } from '../../crdt/provider';
+import { getSyncHttpBaseUrl, reconnectSyncServer } from '../../crdt/provider';
+import { NONE_SERVER_ID, resolveServer } from '../../services/serverBookmarks';
 import { NetworkSharePanel } from './NetworkSharePanel';
 import { DiscordSettingsSection } from '../modal/DiscordSettingsSection';
 import {
@@ -65,7 +66,8 @@ export const IntegrationsModal: React.FC = () => {
     syncServerUrl,
     setSyncServerUrl,
     milestones,
-    currentProject
+    currentProject,
+    serverBookmarks
   } = useMilestoneStore();
 
   const [activeTab, setActiveTab] = useState<'github' | 'notion' | 'discord' | 'tailscale'>('github');
@@ -173,8 +175,18 @@ export const IntegrationsModal: React.FC = () => {
       return '38124';
     }
   })();
-  // Each project is its own room on the server; the MCP clients below are pinned to the open project's room.
-  const mcpRoom = currentProject?.sync?.room || '';
+  // Each project is its own room on the server; the MCP clients below are pinned to the open project's server & room.
+  const projectSyncLink = currentProject?.sync;
+  const isMcpLocalOnly = projectSyncLink?.serverId === NONE_SERVER_ID;
+  const resolvedMcpServer = projectSyncLink
+    ? resolveServer(projectSyncLink.serverId, serverBookmarks, apiToken.trim())
+    : null;
+  const mcpHttpOrigin = resolvedMcpServer
+    ? getSyncHttpBaseUrl(resolvedMcpServer.url).replace(/\/+$/, '')
+    : httpOrigin || 'http://127.0.0.1:38124';
+  const mcpToken = resolvedMcpServer ? resolvedMcpServer.token.trim() : apiToken.trim();
+  const mcpRoom = projectSyncLink?.room || '';
+  const mcpServerLabel = resolvedMcpServer?.name || '이 PC (내장 서버)';
 
   const mcpCommand = bundledMcpInfo?.nodeCommand || 'node';
   const mcpArgsPath =
@@ -185,11 +197,11 @@ export const IntegrationsModal: React.FC = () => {
       mcpServers: {
         'hotaru-tailscale-http': {
           type: 'streamable-http',
-          url: `${httpOrigin || 'http://127.0.0.1:38124'}/mcp`,
-          ...(apiToken.trim() || mcpRoom
+          url: `${mcpHttpOrigin}/mcp`,
+          ...(mcpToken || mcpRoom
             ? {
                 headers: {
-                  ...(apiToken.trim() ? { Authorization: `Bearer ${apiToken.trim()}` } : {}),
+                  ...(mcpToken ? { Authorization: `Bearer ${mcpToken}` } : {}),
                   ...(mcpRoom ? { 'X-Hotaru-Room': mcpRoom } : {})
                 }
               }
@@ -199,8 +211,8 @@ export const IntegrationsModal: React.FC = () => {
           command: mcpCommand,
           args: [mcpArgsPath],
           env: {
-            HOTARU_SERVER_URL: httpOrigin || 'http://127.0.0.1:38124',
-            ...(apiToken.trim() ? { HOTARU_API_TOKEN: apiToken.trim() } : {}),
+            HOTARU_SERVER_URL: mcpHttpOrigin,
+            ...(mcpToken ? { HOTARU_API_TOKEN: mcpToken } : {}),
             ...(mcpRoom ? { HOTARU_ROOM: mcpRoom } : {})
           }
         }
@@ -1073,20 +1085,40 @@ export const IntegrationsModal: React.FC = () => {
 
               {/* MCP Config Snippet */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-slate-800">MCP 설정</h3>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy('mcp', mcpSnippet)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-200 hover:bg-slate-100 text-slate-700"
-                  >
-                    {copiedKey === 'mcp' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedKey === 'mcp' ? '복사됨' : '복사'}</span>
-                  </button>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-800">MCP 설정</h3>
+                    {!isMcpLocalOnly && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        대상 서버: <span className="font-semibold text-slate-700">{mcpServerLabel}</span>
+                        {mcpRoom && (
+                          <>
+                            {' '}· 방: <span className="font-mono text-slate-700">{mcpRoom}</span>
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  {!isMcpLocalOnly && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('mcp', mcpSnippet)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 shrink-0"
+                    >
+                      {copiedKey === 'mcp' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedKey === 'mcp' ? '복사됨' : '복사'}</span>
+                    </button>
+                  )}
                 </div>
-                <pre className="p-3 rounded-xl bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-40">
-                  {mcpSnippet}
-                </pre>
+                {isMcpLocalOnly ? (
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    현재 프로젝트는 &quot;연결 안 함 (이 PC에서만)&quot; 상태라 MCP 서버와 동기화되지 않습니다. 프로젝트 설정 &gt; 서버 연결에서 내장 서버 또는 팀 서버를 선택하세요.
+                  </p>
+                ) : (
+                  <pre className="p-3 rounded-xl bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto max-h-40">
+                    {mcpSnippet}
+                  </pre>
+                )}
               </div>
 
               {/* AI Briefing Preview */}

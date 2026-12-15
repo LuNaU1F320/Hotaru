@@ -64,8 +64,29 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(14);
-    expect(tools.tools.map((t) => t.name)).toEqual(expect.arrayContaining(['send_discord_notification', 'set_task_notification']));
+    expect(tools.tools).toHaveLength(15);
+    expect(tools.tools.map((t) => t.name)).toEqual(expect.arrayContaining(['list_projects', 'send_discord_notification', 'set_task_notification']));
+
+    const projectsRes: any = await stdioClient.callTool({ name: 'list_projects', arguments: {} });
+    expect(projectsRes.isError).toBeFalsy();
+
+    // Verify optional room parameter isolates reads/writes to another project room
+    await stdioClient.callTool({
+      name: 'create_milestone',
+      arguments: {
+        room: 'hotaru-p-isolated',
+        id: 'ISO1',
+        title: '격리 방 태스크',
+        owner: 'Tester',
+        startDate: '2026-11-01',
+        endDate: '2026-11-03'
+      }
+    });
+    const isolatedList: any = await stdioClient.callTool({
+      name: 'list_milestones',
+      arguments: { room: 'hotaru-p-isolated' }
+    });
+    expect(isolatedList.content[0].text).toContain('격리 방 태스크');
 
     await stdioClient.callTool({
       name: 'create_milestone',
@@ -250,7 +271,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(14);
+    expect(httpTools.tools).toHaveLength(15);
 
     const reorderFull: any = await httpClient.callTool({
       name: 'reorder_milestones',

@@ -5,6 +5,7 @@ import { STAGES, isMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
 import { MILESTONE_CATEGORIES } from '../../utils/milestoneFilters';
 import { suggestNextMilestoneId, validateMilestoneId } from '../../utils/milestoneId';
+import { getEffectiveProfile } from '../../utils/projectProfile';
 import { getTodayStr, addDays } from '../../engine/dateUtils';
 import { X } from 'lucide-react';
 
@@ -16,12 +17,16 @@ interface AddMilestoneModalProps {
 }
 
 export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, onClose, initialStage }) => {
-  const { milestones, currentProject, addMilestone } = useMilestoneStore();
+  const { milestones, currentProject, userProfile, addMilestone } = useMilestoneStore();
   const members = currentProject?.members || [];
+  const effectiveNickname = userProfile
+    ? getEffectiveProfile(userProfile, currentProject?.id).nickname.trim()
+    : '';
+  const defaultOwner = effectiveNickname || members[0]?.name || '미지정';
 
   const today = getTodayStr();
   const [title, setTitle] = useState('');
-  const [owner, setOwner] = useState(members[0]?.name || '나');
+  const [owner, setOwner] = useState(defaultOwner);
   const [category, setCategory] = useState<string>(MILESTONE_CATEGORIES[0]);
   const [pred, setPred] = useState('');
   const [startDate, setStartDate] = useState(today);
@@ -35,13 +40,14 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
 
   useEffect(() => {
     if (isOpen) {
+      setOwner(defaultOwner);
       setStage(initialStage ?? '');
       setPhase('');
       setCustomId(suggestNextMilestoneId(milestones, ''));
       setIdEdited(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialStage]);
+  }, [isOpen, initialStage, currentProject?.id, defaultOwner]);
 
   if (!isOpen) return null;
 
@@ -154,7 +160,9 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
                     {tm.name}
                   </option>
                 ))}
-                {members.length === 0 && <option value="나">나</option>}
+                {owner && !members.some(tm => tm.name === owner) && (
+                  <option value={owner}>{owner}</option>
+                )}
               </select>
             </div>
             <div className="min-w-0">

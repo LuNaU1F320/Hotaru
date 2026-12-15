@@ -108,7 +108,12 @@ export class RoomDO extends DurableObject {
 
     try {
       if (pathname === '/mcp') {
-        return await handleMcpWebRequest(request, this.backend);
+        const listProjects = async () => {
+          const reg = this.env.REGISTRY.get(this.env.REGISTRY.idFromName('registry'));
+          const projects = await (await reg.fetch('https://registry/list')).json();
+          return { defaultRoom: request.headers.get('x-hotaru-room') || '', projects: Array.isArray(projects) ? projects : [] };
+        };
+        return await handleMcpWebRequest(request, this.backend, listProjects);
       }
       if (pathname === '/api/discord/config' && method === 'GET') {
         return Response.json(await this.backend.getDiscordConfig());

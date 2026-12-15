@@ -139,12 +139,24 @@ export default {
       url.pathname === '/api/github-issue-links';
 
     if (isRoomApi) {
-      if (!ROOM_PATTERN.test(room)) {
+      let targetRoom = room;
+      if (!targetRoom && url.pathname === '/mcp') {
+        const projects = await (await registry.fetch('https://registry/list')).json();
+        if (Array.isArray(projects) && projects.length === 1 && ROOM_PATTERN.test(projects[0].room)) {
+          targetRoom = projects[0].room;
+        } else if (Array.isArray(projects) && projects.length > 1) {
+          const names = projects.map(p => `${p.name || p.room} (${p.room})`).join(', ');
+          return json(request, env, 400, {
+            error: `방 이름(X-Hotaru-Room 헤더 또는 ?room= 쿼리)이 필요합니다. 사용 가능한 방: ${names}`
+          });
+        }
+      }
+      if (!ROOM_PATTERN.test(targetRoom)) {
         return json(request, env, 400, { error: '유효한 방 이름(X-Hotaru-Room 헤더 또는 ?room= 쿼리)이 필요합니다.' });
       }
-      const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+      const stub = env.ROOMS.get(env.ROOMS.idFromName(targetRoom));
       const forwarded = new Request(request);
-      forwarded.headers.set('x-hotaru-room', room);
+      forwarded.headers.set('x-hotaru-room', targetRoom);
       const res = await stub.fetch(forwarded);
       return withCors(request, env, res);
     }
