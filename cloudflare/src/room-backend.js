@@ -11,6 +11,10 @@ import {
   fetchLinkedGitHubIssueOnServer,
   findCyclePath,
   generateProjectBriefingMarkdown,
+  normalizeDividers,
+  createDividerEntry,
+  updateDividerEntry,
+  deleteDividerEntry,
   parseGitHubIssueRef,
   planGanttMove,
   previewGitHubOnServer,
@@ -219,14 +223,55 @@ export function createRoomBackend(roomDO) {
       else map.delete(key);
     },
 
+    async listDividers() {
+      const meta = readRoomMeta();
+      try {
+        return normalizeDividers(JSON.parse(meta.dividers || '[]'));
+      } catch {
+        return [];
+      }
+    },
+
+    async createDivider(input) {
+      roomDO.loadDoc();
+      const current = await backend.listDividers();
+      const { divider, dividers } = createDividerEntry(current, input);
+      roomDO.doc.transact(() => {
+        roomDO.doc.getMap('meta').set('dividers', JSON.stringify(dividers));
+      });
+      return { divider, dividers };
+    },
+
+    async updateDivider(id, patch) {
+      roomDO.loadDoc();
+      const current = await backend.listDividers();
+      const { divider, dividers } = updateDividerEntry(current, id, patch);
+      roomDO.doc.transact(() => {
+        roomDO.doc.getMap('meta').set('dividers', JSON.stringify(dividers));
+      });
+      return { divider, dividers };
+    },
+
+    async deleteDivider(id) {
+      roomDO.loadDoc();
+      const current = await backend.listDividers();
+      const { deletedId, dividers } = deleteDividerEntry(current, id);
+      roomDO.doc.transact(() => {
+        roomDO.doc.getMap('meta').set('dividers', JSON.stringify(dividers));
+      });
+      return { deletedId, dividers };
+    },
+
     async getBriefingMarkdown() {
       const cfg = await loadIntegrations();
       const milestones = getMilestones();
       const meta = readRoomMeta();
+      const dividers = await backend.listDividers();
       return generateProjectBriefingMarkdown(
         meta.name || cfg.projectName,
         milestones,
-        meta.targetLaunchDate || cfg.targetLaunchDate || undefined
+        meta.targetLaunchDate || cfg.targetLaunchDate || undefined,
+        dividers
       );
     },
 

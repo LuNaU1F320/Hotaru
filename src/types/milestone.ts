@@ -6,6 +6,18 @@ export type MilestoneStage = 'todo' | 'in_progress' | 'review' | 'done';
 /** Development / release phase used for categorizing and filtering tasks. */
 export type MilestonePhase = 'prototype' | 'alpha' | 'beta' | 'release';
 
+/** Built-in preset keys for timeline vertical date dividers. */
+export type DividerPreset = 'prototype' | 'alpha' | 'beta' | 'release';
+
+/** Vertical date checkpoint line displayed on the Gantt timeline. */
+export interface TimelineDivider {
+  id: string;
+  label: string;
+  date: string; // YYYY-MM-DD
+  color: string;
+  preset?: DividerPreset;
+}
+
 export interface Subtask {
   id: string;
   title: string;
@@ -282,6 +294,8 @@ export interface ProjectData {
   name: string;
   description: string;
   targetLaunchDate: string; // YYYY-MM-DD
+  /** Vertical date checkpoint lines shown on the Gantt timeline. */
+  dividers?: TimelineDivider[];
   members: TeamMember[];
   milestones: Milestone[];
   settings: ProjectSettings;

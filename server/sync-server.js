@@ -27,6 +27,10 @@ import {
   findCyclePath,
   GANTT_ORDER_STEP,
   generateProjectBriefingMarkdown,
+  normalizeDividers,
+  createDividerEntry,
+  updateDividerEntry,
+  deleteDividerEntry,
   parseGitHubIssueRef,
   planGanttMove,
   previewGitHubOnServer,
@@ -549,11 +553,56 @@ const backend = {
     else map.delete(key);
   },
 
+  async listDividers() {
+    const meta = readRoomMeta(getLiveDoc());
+    try {
+      return normalizeDividers(JSON.parse(meta.dividers || '[]'));
+    } catch {
+      return [];
+    }
+  },
+
+  async createDivider(input) {
+    const doc = getLiveDoc();
+    const current = await backend.listDividers();
+    const { divider, dividers } = createDividerEntry(current, input);
+    doc.transact(() => {
+      doc.getMap('meta').set('dividers', JSON.stringify(dividers));
+    });
+    return { divider, dividers };
+  },
+
+  async updateDivider(id, patch) {
+    const doc = getLiveDoc();
+    const current = await backend.listDividers();
+    const { divider, dividers } = updateDividerEntry(current, id, patch);
+    doc.transact(() => {
+      doc.getMap('meta').set('dividers', JSON.stringify(dividers));
+    });
+    return { divider, dividers };
+  },
+
+  async deleteDivider(id) {
+    const doc = getLiveDoc();
+    const current = await backend.listDividers();
+    const { deletedId, dividers } = deleteDividerEntry(current, id);
+    doc.transact(() => {
+      doc.getMap('meta').set('dividers', JSON.stringify(dividers));
+    });
+    return { deletedId, dividers };
+  },
+
   async getBriefingMarkdown() {
     const cfg = loadIntegrationSecrets();
     const milestones = getMilestones();
     const meta = readRoomMeta(getLiveDoc());
-    return generateProjectBriefingMarkdown(meta.name || cfg.projectName, milestones, meta.targetLaunchDate || cfg.targetLaunchDate || undefined);
+    const dividers = await backend.listDividers();
+    return generateProjectBriefingMarkdown(
+      meta.name || cfg.projectName,
+      milestones,
+      meta.targetLaunchDate || cfg.targetLaunchDate || undefined,
+      dividers
+    );
   },
 
   async createMilestone(input) {
@@ -1211,7 +1260,30 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/briefing' && req.method === 'GET') {
       const markdown = await backend.getBriefingMarkdown();
-      return sendJson(res, 200, { markdown });
+      const dividers = await backend.listDividers();
+      return sendJson(res, 200, { markdown, dividers });
+    }
+
+    if (pathname === '/api/dividers' && req.method === 'GET') {
+      const dividers = await backend.listDividers();
+      return sendJson(res, 200, { dividers });
+    }
+
+    if (pathname === '/api/dividers' && req.method === 'POST') {
+      const result = await backend.createDivider(await readJsonBody(req));
+      return sendJson(res, 201, result);
+    }
+
+    if (pathname.startsWith('/api/dividers/') && req.method === 'PATCH') {
+      const id = decodeURIComponent(pathname.slice('/api/dividers/'.length));
+      const result = await backend.updateDivider(id, await readJsonBody(req));
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname.startsWith('/api/dividers/') && req.method === 'DELETE') {
+      const id = decodeURIComponent(pathname.slice('/api/dividers/'.length));
+      const result = await backend.deleteDivider(id);
+      return sendJson(res, 200, result);
     }
 
     if (pathname === '/api/plan-doc-snapshot' && req.method === 'POST') {
@@ -1365,7 +1437,26 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 wss.on('connection', (conn, req) => {
+  const originalOn = conn.on.bind(conn);
+  conn.on = (event, listener) => {
+    if (event === 'message') {
+      return originalOn('message', (data, isBinary) => {
+        if (!isBinary && data.toString() === 'ping') {
+          if (conn.readyState === WebSocket.OPEN) conn.send('pong');
+          return;
+        }
+        listener(data, isBinary);
+      });
+    }
+    return originalOn(event, listener);
+  };
   wsUtils.setupWSConnection(conn, req, { gc: true });
+  const docName = (req.url || '').slice(1).split('?')[0];
+  const liveDoc = docName ? wsUtils.docs?.get(docName) : null;
+  if (liveDoc?.awareness?._checkInterval) {
+    clearInterval(liveDoc.awareness._checkInterval);
+    liveDoc.awareness._checkInterval = null;
+  }
 });
 
 // Pre-bind default room on boot so persistence loads immediately

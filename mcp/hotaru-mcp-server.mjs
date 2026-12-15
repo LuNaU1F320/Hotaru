@@ -59,6 +59,19 @@ const remoteBackend = {
     const data = await bridgeRequest('/api/briefing');
     return data.markdown || '';
   },
+  async listDividers() {
+    const data = await bridgeRequest('/api/dividers');
+    return data.dividers || [];
+  },
+  async createDivider(input) {
+    return bridgeRequest('/api/dividers', 'POST', input);
+  },
+  async updateDivider(id, patch) {
+    return bridgeRequest(`/api/dividers/${encodeURIComponent(id)}`, 'PATCH', patch);
+  },
+  async deleteDivider(id) {
+    return bridgeRequest(`/api/dividers/${encodeURIComponent(id)}`, 'DELETE');
+  },
   async createMilestone(input) {
     const data = await bridgeRequest('/api/milestones', 'POST', input);
     return data.milestone;
