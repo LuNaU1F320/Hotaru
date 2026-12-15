@@ -20,6 +20,9 @@ const STORAGE_KEY_REGISTRY_AT = 'alarm:registrySyncAt';
 export class RoomDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    if (typeof WebSocketRequestResponsePair === 'function' && typeof ctx?.setWebSocketAutoResponse === 'function') {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    }
     this.doc = null;
     this.awareness = null;
     this.updateCount = 0;
@@ -44,6 +47,9 @@ export class RoomDO extends DurableObject {
     for (const row of rows) Y.applyUpdate(doc, new Uint8Array(row.data));
     this.updateCount = rows.length;
     const awareness = new awarenessProtocol.Awareness(doc);
+    // RoomDO hibernates and cleans up awareness on webSocketClose/webSocketError,
+    // so disable the default 30s timeout that would prematurely evict relaxed-heartbeat clients.
+    clearInterval(awareness._checkInterval);
     awareness.setLocalState(null);
 
     doc.on('update', update => {
@@ -150,6 +156,22 @@ export class RoomDO extends DurableObject {
         }
         await this.backend.setPlanDocSnapshot(milestoneId, docPath, snapshot);
         return Response.json({ ok: true });
+      }
+      if (pathname === '/api/dividers' && method === 'GET') {
+        return Response.json({ dividers: await this.backend.listDividers() });
+      }
+      if (pathname === '/api/dividers' && method === 'POST') {
+        return Response.json(await this.backend.createDivider(await this.readJson(request)), { status: 201 });
+      }
+      const dividerMatch = pathname.match(/^\/api\/dividers\/([^/]+)$/);
+      if (dividerMatch) {
+        const id = decodeURIComponent(dividerMatch[1]);
+        if (method === 'PATCH') {
+          return Response.json(await this.backend.updateDivider(id, await this.readJson(request)));
+        }
+        if (method === 'DELETE') {
+          return Response.json(await this.backend.deleteDivider(id));
+        }
       }
       if (pathname === '/api/milestones' && method === 'GET') {
         let items = await this.backend.listMilestones();

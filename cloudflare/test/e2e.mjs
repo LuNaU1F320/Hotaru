@@ -93,7 +93,21 @@ try {
   assert.ok((adminRes.headers.get('content-security-policy') || '').includes("default-src 'none'"));
   const adminHtml = await adminRes.text();
   assert.ok(adminHtml.includes('Hotaru Cloudflare 서버 관리'));
-  console.log('ok  /api/health and /admin HTML + CSP');
+
+  const mobileRes = await fetch(`${base}/`);
+  assert.equal(mobileRes.status, 200);
+  assert.ok((mobileRes.headers.get('content-security-policy') || '').includes("default-src 'none'"));
+  const mobileHtml = await mobileRes.text();
+  assert.ok(mobileHtml.includes('manifest.webmanifest'));
+  assert.equal((await fetch(`${base}/app`)).status, 200);
+  const manifestRes = await fetch(`${base}/manifest.webmanifest`);
+  assert.equal(manifestRes.status, 200);
+  const manifestJson = await manifestRes.json();
+  assert.equal(manifestJson.short_name, 'Hotaru');
+  const iconRes = await fetch(`${base}/icon.svg`);
+  assert.equal(iconRes.status, 200);
+  assert.ok((iconRes.headers.get('content-type') || '').includes('image/svg+xml'));
+  console.log('ok  /api/health, /admin, and mobile PWA (/, /app, manifest, icon) + CSP');
 
   // 1. Auth checks
   assert.equal((await fetch(`${base}/api/projects`)).status, 401, 'projects needs a token');
@@ -144,6 +158,28 @@ try {
   assert.equal(listed.memberCount, 2);
   assert.equal(listed.milestoneCount, 1);
   console.log('ok  project list shows name, member count, and milestone count');
+
+  // 3b. Dividers REST API (used by mobile Gantt view)
+  const divCreate = await (
+    await fetch(`${base}/api/dividers`, {
+      method: 'POST',
+      headers: roomHeaders,
+      body: JSON.stringify({ label: '알파', date: '2026-05-03', preset: 'alpha' })
+    })
+  ).json();
+  assert.equal(divCreate.divider.label, '알파');
+  assert.equal(divCreate.dividers.length, 1);
+  const divList = await (await fetch(`${base}/api/dividers`, { headers: roomHeaders })).json();
+  assert.equal(divList.dividers.length, 1);
+  assert.equal(divList.dividers[0].date, '2026-05-03');
+  const divDel = await (
+    await fetch(`${base}/api/dividers/${encodeURIComponent(divCreate.divider.id)}`, {
+      method: 'DELETE',
+      headers: roomHeaders
+    })
+  ).json();
+  assert.equal(divDel.dividers.length, 0);
+  console.log('ok  /api/dividers GET/POST/DELETE');
 
   // 4. Discord config, test, and update coalescing
   const savedDiscord = await (
