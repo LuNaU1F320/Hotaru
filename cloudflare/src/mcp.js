@@ -113,6 +113,7 @@ function registerWorkerMcpTools(server, backend) {
       title: 'Create Milestone',
       description: '새 마일스톤을 생성합니다.',
       inputSchema: {
+        id: z.string().optional(),
         title: z.string(),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

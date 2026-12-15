@@ -542,13 +542,20 @@ const backend = {
 
   async createMilestone(input) {
     const milestones = getMilestones();
-    const maxNum = milestones.reduce((max, m) => {
-      const n = parseInt(String(m.id).replace(/\D/g, ''), 10);
-      return Number.isNaN(n) ? max : Math.max(max, n);
-    }, 0);
-    const id = input.id && !milestones.some(m => m.id === input.id) ? input.id : `M${maxNum + 1}`;
     assertValidStage(input.stage);
     assertValidPhase(input.phase);
+    const phasePrefix = { prototype: 'P', alpha: 'A', beta: 'B', release: 'R' }[input.phase] || 'M';
+    const prefixRe = new RegExp(`^${phasePrefix}(\\d+)$`, 'i');
+    const maxNum = milestones.reduce((max, m) => {
+      const match = prefixRe.exec(String(m.id).trim());
+      const n = match ? parseInt(match[1], 10) : NaN;
+      return Number.isNaN(n) ? max : Math.max(max, n);
+    }, 0);
+    const requestedId = typeof input.id === 'string' ? input.id.trim() : '';
+    if (requestedId && (/[\s|/\\]/.test(requestedId) || requestedId.length > 40)) {
+      throw new Error('유효하지 않은 마일스톤 ID입니다. (공백, |, /, \\ 불가, 40자 이하)');
+    }
+    const id = requestedId && !milestones.some(m => m.id === requestedId) ? requestedId : `${phasePrefix}${maxNum + 1}`;
     const preds = input.predecessors || [];
     for (const pId of preds) {
       if (!milestones.some(m => m.id === pId)) {

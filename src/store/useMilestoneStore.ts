@@ -74,6 +74,7 @@ import {
   withProjectIntegrations
 } from '../utils/projectIntegrations';
 import { describeMilestoneChanges } from '../utils/discordChanges';
+import { validateMilestoneId } from '../utils/milestoneId';
 import { requestDiscordNotify, type DiscordNotifyRequest } from '../services/discordNotify';
 import type { ServerProjectSummary } from '../services/serverProjects';
 import {
@@ -229,6 +230,7 @@ interface MilestoneStoreState {
 
   // Milestone Mutations & Undo
   updateMilestone: (id: string, partial: Partial<Milestone>, triggerCascade?: boolean) => void;
+  renameMilestoneId: (oldId: string, newId: string) => { ok: boolean; error?: string };
   addMilestone: (m: Milestone, predId?: string) => void;
   deleteMilestone: (id: string) => void;
   /** Kanban move: set stage and place before `beforeId` (null = end of column). One undo step. */
@@ -1840,6 +1842,80 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         body: `'${updated.title}' 일정 변경으로 후행 작업이 밀렸습니다: ${affectedNames}`
       });
     }
+  },
+
+  renameMilestoneId: (oldId: string, newId: string) => {
+    const { milestones, simulationMode, currentProject, undoStack, selectedId, cascadeInfo } = get();
+    const trimmed = newId.trim();
+    const error = validateMilestoneId(
+      trimmed,
+      milestones.map(m => m.id),
+      oldId
+    );
+    if (error) return { ok: false, error };
+    if (trimmed === oldId) return { ok: true };
+    if (!milestones.some(m => m.id === oldId)) return { ok: false, error: '마일스톤을 찾을 수 없습니다.' };
+
+    const now = new Date().toISOString();
+    const nextMilestones = milestones.map(m => {
+      const nextPreds = m.predecessors.includes(oldId)
+        ? m.predecessors.map(p => (p === oldId ? trimmed : p))
+        : m.predecessors;
+      if (m.id === oldId) {
+        return { ...m, id: trimmed, predecessors: nextPreds, updatedAt: now };
+      }
+      return nextPreds !== m.predecessors ? { ...m, predecessors: nextPreds, updatedAt: now } : m;
+    });
+
+    const nextCascade = { ...cascadeInfo };
+    if (oldId in nextCascade) {
+      nextCascade[trimmed] = nextCascade[oldId];
+      delete nextCascade[oldId];
+    }
+
+    const nextSelectedId = selectedId === oldId ? trimmed : selectedId;
+
+    if (simulationMode) {
+      set({ milestones: nextMilestones, selectedId: nextSelectedId, cascadeInfo: nextCascade });
+      return { ok: true };
+    }
+
+    runLocalYjsTransaction(() => {
+      yMilestonesMap.delete(oldId);
+      writeYMilestones(nextMilestones, 'upsert');
+      // Move any cached plan-doc snapshots keyed by `${oldId}|...` to `${trimmed}|...`.
+      const oldPrefix = `${oldId}|`;
+      const moves: Array<[string, any]> = [];
+      yPlanDocsMap.forEach((value, key) => {
+        if (key.startsWith(oldPrefix)) {
+          moves.push([key, value]);
+        }
+      });
+      for (const [key, value] of moves) {
+        yPlanDocsMap.delete(key);
+        yPlanDocsMap.set(`${trimmed}|${key.slice(oldPrefix.length)}`, value);
+      }
+    });
+
+    const nextState: Partial<MilestoneStoreState> = {
+      milestones: nextMilestones,
+      selectedId: nextSelectedId,
+      cascadeInfo: nextCascade,
+      undoStack: [...undoStack.slice(-20), milestones],
+      redoStack: []
+    };
+
+    if (currentProject) {
+      persistProjectState(
+        get,
+        set,
+        { ...currentProject, milestones: nextMilestones, updatedAt: getTodayStr() },
+        nextState
+      );
+    } else {
+      set(nextState);
+    }
+    return { ok: true };
   },
 
   addMilestone: (m: Milestone, predId?: string) => {

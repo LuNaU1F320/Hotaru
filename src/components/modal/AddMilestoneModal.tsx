@@ -4,6 +4,7 @@ import { Milestone, MilestonePhase, MilestoneStage } from '../../types/milestone
 import { STAGES, isMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
 import { MILESTONE_CATEGORIES } from '../../utils/milestoneFilters';
+import { suggestNextMilestoneId, validateMilestoneId } from '../../utils/milestoneId';
 import { getTodayStr, addDays } from '../../engine/dateUtils';
 import { X } from 'lucide-react';
 
@@ -29,25 +30,38 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
   const [briefing, setBriefing] = useState('');
   const [stage, setStage] = useState<MilestoneStage | ''>(initialStage ?? '');
   const [phase, setPhase] = useState<MilestonePhase | ''>('');
+  const [customId, setCustomId] = useState('');
+  const [idEdited, setIdEdited] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setStage(initialStage ?? '');
       setPhase('');
+      setCustomId(suggestNextMilestoneId(milestones, ''));
+      setIdEdited(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialStage]);
 
   if (!isOpen) return null;
 
+  const idError = validateMilestoneId(
+    customId,
+    milestones.map(m => m.id)
+  );
+
+  const handlePhaseChange = (nextPhase: MilestonePhase | '') => {
+    setPhase(nextPhase);
+    if (!idEdited) {
+      setCustomId(suggestNextMilestoneId(milestones, nextPhase));
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !startDate || !endDate) return;
+    if (!title.trim() || !startDate || !endDate || idError) return;
 
-    const maxNum = milestones.reduce((max, m) => {
-      const num = parseInt(m.id.replace(/\D/g, ''), 10);
-      return isNaN(num) ? max : Math.max(max, num);
-    }, 0);
-    const newId = `M${maxNum + 1}`;
+    const newId = customId.trim();
 
     const newMilestone: Milestone = {
       id: newId,
@@ -87,18 +101,45 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">마일스톤 제목</label>
-            <input
-              type="text"
-              required
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="예: 결제 게이트웨이 연동 테스트 완료"
-              className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">태스크 ID</label>
+              <input
+                type="text"
+                required
+                value={customId}
+                onChange={(e) => {
+                  setCustomId(e.target.value);
+                  setIdEdited(true);
+                }}
+                placeholder="P1, A1, B1, R1..."
+                className={`w-full px-3 py-2 text-xs font-mono bg-white border rounded-xl focus:outline-none focus:ring-2 ${
+                  idError
+                    ? 'border-rose-400 focus:ring-rose-500/30 focus:border-rose-500'
+                    : 'border-slate-200 focus:ring-indigo-500/30 focus:border-indigo-500'
+                }`}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">마일스톤 제목</label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="예: 결제 게이트웨이 연동 테스트 완료"
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
           </div>
+          {idError ? (
+            <p className="-mt-2 text-[11px] text-rose-600">{idError}</p>
+          ) : (
+            <p className="-mt-2 text-[11px] text-slate-400">
+              단계 선택 시 자동 제안됩니다 (프로토타입 P · 알파 A · 베타 B · 릴리즈 R · 미지정 M)
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="min-w-0">
@@ -196,7 +237,7 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
               <label className="block text-xs font-semibold text-slate-700 mb-1">태스크 단계</label>
               <select
                 value={phase}
-                onChange={(e) => setPhase(isMilestonePhase(e.target.value) ? e.target.value : '')}
+                onChange={(e) => handlePhaseChange(isMilestonePhase(e.target.value) ? e.target.value : '')}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl"
               >
                 <option value="">미지정</option>
@@ -228,7 +269,8 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition-colors"
+              disabled={Boolean(idError)}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 shadow-sm transition-colors"
             >
               추가하기
             </button>

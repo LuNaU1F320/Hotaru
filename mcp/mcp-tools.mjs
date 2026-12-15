@@ -163,7 +163,7 @@ export function registerHotaruMcpTools(server, backend) {
       title: 'Create Milestone',
       description: '새 마일스톤을 생성합니다. 선행 작업(predecessors) 지정 시 순환 의존성을 검증하며, 선택적으로 GitHub/Notion에 즉시 반영할 수 있습니다.',
       inputSchema: {
-        id: z.string().optional().describe('직접 지정할 ID (예: "M7"). 생략 시 자동 채번'),
+        id: z.string().optional().describe('직접 지정할 ID (예: "P1", "UI-01"). 생략 시 단계별 자동 채번(프로토타입 P · 알파 A · 베타 B · 릴리즈 R · 미지정 M)'),
         title: z.string().min(1).describe('마일스톤 제목'),
         owner: z.string().optional().describe('담당자. 생략 시 현재 앱에 접속한 계정(프로필 닉네임)으로 지정'),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('시작일 (YYYY-MM-DD)'),

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { QuickShiftControls } from './QuickShiftControls';
 import { DependencySection } from './DependencySection';
@@ -12,7 +12,7 @@ import { STAGES, getMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
 import { MILESTONE_CATEGORIES, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { openExternalUrl } from '../../utils/externalLink';
-import { X, Trash2, UserPlus, ExternalLink, GitBranch, Database, RefreshCw, FileText, Unlink } from 'lucide-react';
+import { X, Trash2, UserPlus, ExternalLink, GitBranch, Database, RefreshCw, FileText, Unlink, Check } from 'lucide-react';
 
 export const MilestoneDrawer: React.FC = () => {
   const {
@@ -22,6 +22,7 @@ export const MilestoneDrawer: React.FC = () => {
     cascadeInfo,
     closeDrawer,
     updateMilestone,
+    renameMilestoneId,
     deleteMilestone,
     addTeamMember,
     pushToGitHub,
@@ -34,10 +35,31 @@ export const MilestoneDrawer: React.FC = () => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
   const [isAddingMember, setIsAddingMember] = useState(false);
+  const [draftId, setDraftId] = useState('');
+  const [idError, setIdError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftId(selectedId || '');
+    setIdError(null);
+  }, [selectedId]);
 
   if (!selectedId) return null;
   const milestone = milestones.find(m => m.id === selectedId);
   if (!milestone) return null;
+
+  const commitIdRename = () => {
+    const trimmed = draftId.trim();
+    if (trimmed === milestone.id) {
+      setIdError(null);
+      return;
+    }
+    const res = renameMilestoneId(milestone.id, trimmed);
+    if (!res.ok) {
+      setIdError(res.error || 'ID를 변경하지 못했습니다.');
+    } else {
+      setIdError(null);
+    }
+  };
 
   const members = currentProject?.members || [];
   const cascade = cascadeInfo[milestone.id];
@@ -75,16 +97,57 @@ export const MilestoneDrawer: React.FC = () => {
 
       <aside className="fixed inset-y-0 right-0 w-full max-w-[500px] bg-white shadow-2xl z-50 flex flex-col border-l border-slate-200 animate-in slide-in-from-right duration-300">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-indigo-100 text-indigo-700">
-              {milestone.id}
-            </span>
-            {cascade && (
-              <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
-                연쇄 영향 +{cascade.delta}일
-              </span>
-            )}
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/70 shrink-0">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="text"
+                  value={draftId}
+                  onChange={(e) => {
+                    setDraftId(e.target.value);
+                    if (idError) setIdError(null);
+                  }}
+                  onBlur={commitIdRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitIdRename();
+                      (e.target as HTMLInputElement).blur();
+                    } else if (e.key === 'Escape') {
+                      setDraftId(milestone.id);
+                      setIdError(null);
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  aria-label="태스크 ID"
+                  title="클릭하여 태스크 ID 수정 (Enter로 저장)"
+                  className={`w-24 px-2.5 py-1 rounded-md text-[11px] font-mono font-bold transition-colors focus:outline-none focus:ring-2 ${
+                    idError
+                      ? 'bg-rose-50 text-rose-700 border border-rose-300 focus:ring-rose-500/30'
+                      : 'bg-indigo-100 text-indigo-700 border border-transparent hover:border-indigo-300 focus:bg-white focus:border-indigo-400 focus:ring-indigo-500/20'
+                  }`}
+                />
+                {draftId.trim() !== milestone.id && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={commitIdRename}
+                    className="p-1 rounded-md bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
+                    title="ID 변경 저장"
+                    aria-label="ID 변경 저장"
+                  >
+                    <Check className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              {cascade && (
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200 shrink-0">
+                  연쇄 영향 +{cascade.delta}일
+                </span>
+              )}
+            </div>
+            {idError && <span className="text-[11px] text-rose-600">{idError}</span>}
           </div>
           <div className="flex items-center gap-1.5">
             <button
