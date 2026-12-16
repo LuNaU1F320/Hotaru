@@ -4,6 +4,13 @@ import {
   SyncConflictPolicy
 } from '../types/milestone';
 import { computeSubtasksHash } from './briefingFormatter';
+import {
+  applyOwnersFields,
+  areOwnerListsEqual,
+  buildOwnersFields,
+  getMilestoneOwners,
+  normalizeOwnerList
+} from '../utils/milestoneOwners';
 
 export interface ThreeWayMergeResult {
   merged: Milestone;
@@ -25,25 +32,28 @@ export function mergeFieldsThreeWay(
   const changedFieldsFromRemote: string[] = [];
   const changedFieldsFromApp: string[] = [];
 
-  const merged: Milestone = {
+  let merged: Milestone = {
     ...appItem,
     subtasks: [...(appItem.subtasks || [])],
     blockers: [...(appItem.blockers || [])],
-    predecessors: [...(appItem.predecessors || [])]
+    predecessors: [...(appItem.predecessors || [])],
+    ...(Array.isArray(appItem.owners) ? { owners: [...appItem.owners] } : {})
   };
 
   // Fallback baseline if no snapshot exists yet
+  const appOwnersInit = getMilestoneOwners(appItem);
   const baseline: MilestoneBaseSnapshot = base || {
     title: appItem.title,
     startDate: appItem.startDate,
     endDate: appItem.endDate,
     status: appItem.status,
     owner: appItem.owner,
+    ...(appOwnersInit.length > 1 || Array.isArray(appItem.owners) ? { owners: appOwnersInit } : {}),
     briefing: appItem.briefing || '',
     subtasksHash: computeSubtasksHash(appItem.subtasks || [])
   };
 
-  const resolveConflict = (fieldName: string, appVal: any, remoteVal: any) => {
+  const resolveConflict = <T>(fieldName: string, appVal: T, remoteVal: T): T => {
     conflicts.push(fieldName);
     if (policy === 'app') return appVal;
     if (policy === 'remote') return remoteVal;
@@ -53,12 +63,11 @@ export function mergeFieldsThreeWay(
     return remoteTime >= appTime ? remoteVal : appVal;
   };
 
-  const scalarFields: Array<'title' | 'startDate' | 'endDate' | 'status' | 'owner' | 'briefing'> = [
+  const scalarFields: Array<'title' | 'startDate' | 'endDate' | 'status' | 'briefing'> = [
     'title',
     'startDate',
     'endDate',
     'status',
-    'owner',
     'briefing'
   ];
 
@@ -80,6 +89,35 @@ export function mergeFieldsThreeWay(
       (merged as any)[field] = normRemote;
     } else if (remoteChanged && appChanged && normRemote !== appVal) {
       (merged as any)[field] = resolveConflict(field, appVal, normRemote);
+    }
+  }
+
+  if (remotePatch.owners !== undefined || remotePatch.owner !== undefined) {
+    const baseOwners = getMilestoneOwners(baseline);
+    const appOwners = getMilestoneOwners(appItem);
+    const remoteOwners = remotePatch.owners !== undefined
+      ? normalizeOwnerList(remotePatch.owners)
+      : getMilestoneOwners({ owner: remotePatch.owner ?? '' });
+
+    const appChanged = !areOwnerListsEqual(appOwners, baseOwners);
+    const remoteChanged = !areOwnerListsEqual(remoteOwners, baseOwners);
+
+    if (appChanged) changedFieldsFromApp.push('owner');
+    if (remoteChanged) changedFieldsFromRemote.push('owner');
+
+    let chosenOwners: string[] | null = null;
+    if (remoteChanged && !appChanged) {
+      chosenOwners = remoteOwners;
+    } else if (remoteChanged && appChanged && !areOwnerListsEqual(remoteOwners, appOwners)) {
+      chosenOwners = resolveConflict('owner', appOwners, remoteOwners);
+    }
+
+    if (chosenOwners !== null) {
+      const keepArray =
+        Array.isArray(appItem.owners) ||
+        Array.isArray(remotePatch.owners) ||
+        chosenOwners.length > 1;
+      merged = applyOwnersFields(merged, buildOwnersFields(chosenOwners, keepArray));
     }
   }
 

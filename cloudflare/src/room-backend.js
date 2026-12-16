@@ -3,8 +3,10 @@ import { readMilestones, writeMilestones } from './shared/milestone-ydoc.mjs';
 import {
   GANTT_ORDER_STEP,
   addDays,
+  applyOwnersFields,
   assertValidPhase,
   assertValidStage,
+  buildOwnersFields,
   cleanRepo,
   computeMilestoneSyncHash,
   createBaseSnapshot,
@@ -21,6 +23,7 @@ import {
   pushMilestoneToNotionOnServer,
   pushSelectedToGitHubOnServer,
   pushSelectedToNotionOnServer,
+  resolveOwnersPatch,
   sortByGanttOrder,
   syncGitHubOnServer
 } from './shared/hotaru-core.mjs';
@@ -258,10 +261,17 @@ export function createRoomBackend(roomDO) {
         }
       }
       const now = new Date().toISOString();
+      const fallbackOwner = cfg.currentUserName || '미지정';
+      const rawOwners =
+        Array.isArray(input.owners) && input.owners.length > 0
+          ? input.owners
+          : [input.owner || fallbackOwner];
+      const ownerFields = buildOwnersFields(rawOwners, Array.isArray(input.owners) && input.owners.length > 1);
       const created = {
         id,
         title: input.title.trim(),
-        owner: input.owner || cfg.currentUserName || '미지정',
+        owner: ownerFields.owner,
+        ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
         status: input.status || 'on_track',
         startDate: input.startDate,
         endDate: input.isDiamond ? input.startDate : input.endDate,
@@ -376,8 +386,11 @@ export function createRoomBackend(roomDO) {
       const cleanPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
       const clearPhase = cleanPatch.phase === null;
       if (clearPhase) delete cleanPatch.phase;
-      cloned[idx] = { ...cloned[idx], ...cleanPatch, updatedAt: new Date().toISOString() };
-      if (clearPhase) delete cloned[idx].phase;
+      const resolvedOwners = resolveOwnersPatch(cloned[idx], cleanPatch);
+      let nextMilestone = { ...cloned[idx], ...cleanPatch, updatedAt: new Date().toISOString() };
+      if (clearPhase) delete nextMilestone.phase;
+      if (resolvedOwners) nextMilestone = applyOwnersFields(nextMilestone, resolvedOwners);
+      cloned[idx] = nextMilestone;
 
       let cascadeEffects = {};
       if (autoCascade && (cleanPatch.startDate || cleanPatch.endDate || cleanPatch.predecessors)) {

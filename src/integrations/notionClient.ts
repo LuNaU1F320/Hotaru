@@ -15,6 +15,13 @@ import {
   createBaseSnapshot
 } from './briefingFormatter';
 import { mergeFieldsThreeWay } from './threeWayMerge';
+import {
+  areOwnerListsEqual,
+  buildOwnersFields,
+  formatMilestoneOwners,
+  getMilestoneOwners,
+  normalizeOwnerList
+} from '../utils/milestoneOwners';
 
 export interface NotionTestResult {
   success: boolean;
@@ -57,6 +64,7 @@ export interface NotionIncomingCandidate {
   startDate: string;
   endDate: string;
   owner: string;
+  owners?: string[];
   status: MilestoneStatus;
   briefing?: string;
   subtasks?: Subtask[];
@@ -363,7 +371,8 @@ export async function readHotaruSyncContentFromPage(
  */
 export function extractNotionProperties(
   props: Record<string, any>,
-  defaultOwner: string
+  defaultOwner: string,
+  defaultOwners?: string[]
 ): {
   rawTitle: string;
   title: string;
@@ -372,12 +381,15 @@ export function extractNotionProperties(
   startDate: string;
   endDate: string;
   owner: string;
+  owners?: string[];
   status: MilestoneStatus;
 } {
   let rawTitle = '';
   let rawStartDate = '';
   let rawEndDate = '';
   let owner = defaultOwner;
+  let owners: string[] | undefined =
+    defaultOwners && defaultOwners.length > 1 ? normalizeOwnerList(defaultOwners) : undefined;
   let status: MilestoneStatus = 'on_track';
 
   for (const key of Object.keys(props)) {
@@ -407,13 +419,23 @@ export function extractNotionProperties(
         status = 'at_risk';
       }
     } else if (p.type === 'people' && p.people?.length > 0) {
-      owner = p.people[0].name || owner;
+      const names = normalizeOwnerList(p.people.map((person: any) => person?.name));
+      if (names.length > 0) {
+        owner = names[0];
+        owners = names.length > 1 ? names : undefined;
+      }
     } else if (
       p.type === 'rich_text' &&
       (lowerKey.includes('담당') || lowerKey.includes('owner') || lowerKey.includes('assignee'))
     ) {
       const txt = getPlainText(p.rich_text);
-      if (txt) owner = txt;
+      if (txt) {
+        const parsed = txt.includes(',') ? normalizeOwnerList(txt.split(',')) : [txt];
+        if (parsed.length > 0) {
+          owner = parsed[0];
+          owners = parsed.length > 1 ? parsed : undefined;
+        }
+      }
     }
   }
 
@@ -430,6 +452,7 @@ export function extractNotionProperties(
     startDate,
     endDate,
     owner,
+    ...(owners ? { owners } : {}),
     status
   };
 }
@@ -465,11 +488,16 @@ export function validateNotionIncomingChanges(
     }
 
     if (existing) {
+      const ownerFields = buildOwnersFields(
+        c.owners && c.owners.length > 0 ? c.owners : [c.owner],
+        Boolean(c.owners && c.owners.length > 1)
+      );
       const remotePatch: Partial<Milestone> & { updatedAt?: string } = {
         title: c.title,
         startDate: c.startDate,
         endDate: c.endDate,
-        owner: c.owner,
+        owner: ownerFields.owner,
+        owners: ownerFields.owners,
         status: c.status,
         ...(c.briefing !== undefined && c.briefing !== '' ? { briefing: c.briefing } : {}),
         ...(c.subtasks && c.subtasks.length > 0 ? { subtasks: c.subtasks } : {}),
@@ -514,9 +542,12 @@ export function validateNotionIncomingChanges(
         updatedAt: c.page.last_edited_time || new Date().toISOString()
       };
 
-      const changedFields = mergeResult.changedFieldsFromRemote.filter(
-        field => JSON.stringify((existing as any)[field]) !== JSON.stringify((proposed as any)[field])
-      );
+      const changedFields = mergeResult.changedFieldsFromRemote.filter(field => {
+        if (field === 'owner') {
+          return !areOwnerListsEqual(getMilestoneOwners(existing), getMilestoneOwners(proposed));
+        }
+        return JSON.stringify((existing as any)[field]) !== JSON.stringify((proposed as any)[field]);
+      });
 
       let cascadeImpact: Record<string, { delta: number; fromId: string }> | undefined;
       if (proposed.startDate !== existing.startDate || proposed.endDate !== existing.endDate) {
@@ -581,10 +612,15 @@ export function validateNotionIncomingChanges(
               { id: 'st-n-3', title: '최종 검토 및 완료', done: false }
             ];
 
+      const ownerFields = buildOwnersFields(
+        c.owners && c.owners.length > 0 ? c.owners : [c.owner],
+        Boolean(c.owners && c.owners.length > 1)
+      );
       const proposed: Milestone = {
         id: newId,
         title: c.title,
-        owner: c.owner,
+        owner: ownerFields.owner,
+        ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
         status: c.status,
         startDate: c.startDate,
         endDate: c.endDate,
@@ -684,7 +720,11 @@ export async function previewNotionChanges(
 
   for (const page of pages) {
     const existing = existingByPage.get(page.id);
-    const props = extractNotionProperties(page.properties, existing?.owner || defaultOwner);
+    const props = extractNotionProperties(
+      page.properties,
+      existing?.owner || defaultOwner,
+      existing ? getMilestoneOwners(existing) : undefined
+    );
     const shouldFetchBlocks =
       !existing ||
       !existing.notionLastEditedTime ||
@@ -769,7 +809,7 @@ function buildHotaruToggleBlock(milestone: Milestone) {
         {
           type: 'text',
           text: {
-            content: `${HOTARU_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}`
+            content: `${HOTARU_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${formatMilestoneOwners(milestone)}`
           }
         }
       ],
@@ -881,7 +921,7 @@ export async function pushMilestoneToNotion(
 
   if (schema.ownerRichTextProp) {
     properties[schema.ownerRichTextProp] = {
-      rich_text: [{ text: { content: milestone.owner } }]
+      rich_text: [{ text: { content: formatMilestoneOwners(milestone) } }]
     };
   }
 

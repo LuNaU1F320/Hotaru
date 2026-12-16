@@ -5,7 +5,7 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import { readMilestones } from './shared/milestone-ydoc.mjs';
-import { assertValidPhase } from './shared/hotaru-core.mjs';
+import { assertValidPhase, getMilestoneOwners } from './shared/hotaru-core.mjs';
 import { flushDueDiscordUpdates } from './discord.js';
 import { createRoomBackend } from './room-backend.js';
 import { handleMcpWebRequest } from './mcp.js';
@@ -164,7 +164,7 @@ export class RoomDO extends DurableObject {
         const ownerParam = url.searchParams.get('owner');
         if (ownerParam) {
           const q = ownerParam.toLowerCase();
-          items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+          items = items.filter(m => getMilestoneOwners(m).some(o => o.toLowerCase().includes(q)));
         }
         return Response.json({ milestones: items });
       }

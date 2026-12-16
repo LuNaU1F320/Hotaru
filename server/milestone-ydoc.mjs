@@ -10,12 +10,12 @@
  * The Yjs module is passed in by the caller: the server must use the instance y-websocket loads.
  */
 
-export const MILESTONE_LIST_FIELDS = ['subtasks', 'blockers', 'predecessors', 'planDocs', 'linkedGitHubIssues'];
+export const MILESTONE_LIST_FIELDS = ['owners', 'subtasks', 'blockers', 'predecessors', 'planDocs', 'linkedGitHubIssues'];
 const REQUIRED_LIST_FIELDS = new Set(['subtasks', 'blockers', 'predecessors']);
 const RANK_STEP = 1024;
 
 function listItemKey(field, item, index) {
-  if (field === 'predecessors') return String(item);
+  if (field === 'predecessors' || field === 'owners') return String(item);
   if (field === 'planDocs') return item?.path ? `path:${item.path}` : `@${index}`;
   if (field === 'linkedGitHubIssues') {
     return item?.repo && item?.number !== undefined ? `${String(item.repo).toLowerCase()}#${item.number}` : `@${index}`;

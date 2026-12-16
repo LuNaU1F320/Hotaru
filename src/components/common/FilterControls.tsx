@@ -47,12 +47,12 @@ export const FilterControls: React.FC = () => {
       {/* Owner / Feature / Task Filters */}
       <div className="flex flex-wrap items-center gap-1.5">
         <select
-          aria-label="작성자 필터"
+          aria-label="담당자 필터"
           value={filterOwner}
           onChange={(e) => setFilterOwner(e.target.value)}
           className="px-2.5 py-1 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
         >
-          <option value="all">작성자: 전체</option>
+          <option value="all">담당자: 전체</option>
           {owners.map(owner => (
             <option key={owner} value={owner}>
               {owner}

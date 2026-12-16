@@ -12,6 +12,7 @@ import { mergeFieldsThreeWay } from '../threeWayMerge';
 import {
   NotionRequestQueue,
   resolveNotionSchemaFromProperties,
+  extractNotionProperties,
   validateNotionIncomingChanges,
   syncNotionHotaruBlocks,
   formatNotionDatabaseId,
@@ -24,6 +25,7 @@ import {
   testGitHubConnection,
   previewGitHubSync,
   resolveGitHubAssigneeLogin,
+  resolveGitHubAssigneeLogins,
   parseGitHubIssueRef,
   fetchLinkedGitHubIssue,
   pushMilestoneToGitHub
@@ -687,5 +689,35 @@ describe('linked GitHub issues', () => {
       expect(a10d.subtasks.map((s: { title: string }) => s.title)).not.toContain('다른 이슈의 서브태스크');
     }
     expect(requests.some(r => r.startsWith('POST ') || r.startsWith('PATCH '))).toBe(false);
+  });
+
+  it('preserves multi-owner assignees across hotaru-meta, 3-way merge, GitHub assignees, and Notion people', () => {
+    const multi = baseMilestone({ owner: 'alice', owners: ['alice', 'bob'] });
+    const parsedMeta = parseHotaruMeta(serializeHotaruMeta(multi));
+    expect(parsedMeta?.owners).toEqual(['alice', 'bob']);
+    expect(formatGitHubIssueBody(multi, [multi])).toContain('- **담당자**: alice, bob');
+    expect(resolveGitHubAssigneeLogins(multi, ['octocat', 'alice', 'bob'], 'octocat')).toEqual(['alice', 'bob']);
+
+    const snap = createBaseSnapshot(baseMilestone({ owner: 'alice' }));
+    const merged = mergeFieldsThreeWay(
+      snap,
+      baseMilestone({ owner: 'alice', updatedAt: '2026-11-01T10:00:00Z' }),
+      { owner: 'alice', owners: ['alice', 'bob'], updatedAt: '2026-11-02T10:00:00Z' },
+      'latest'
+    );
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.changedFieldsFromRemote).toEqual(['owner']);
+    expect(merged.merged.owner).toBe('alice');
+    expect(merged.merged.owners).toEqual(['alice', 'bob']);
+
+    const notionProps = extractNotionProperties(
+      {
+        이름: { type: 'title', title: [{ plain_text: '협업 작업' }] },
+        담당자: { type: 'people', people: [{ name: '김철수' }, { name: '이영희' }] }
+      },
+      '기본값'
+    );
+    expect(notionProps.owner).toBe('김철수');
+    expect(notionProps.owners).toEqual(['김철수', '이영희']);
   });
 });

@@ -1,5 +1,6 @@
 import { Milestone, MilestoneBaseSnapshot, MilestoneStatus, Subtask } from '../types/milestone';
 import { diffDays, getTodayStr } from '../engine/dateUtils';
+import { formatMilestoneOwners, getMilestoneOwners } from '../utils/milestoneOwners';
 
 export interface HotaruMetaPayload {
   id: string;
@@ -7,6 +8,7 @@ export interface HotaruMetaPayload {
   endDate: string;
   status: MilestoneStatus;
   owner: string;
+  owners?: string[];
   isDiamond: boolean;
   predecessors: string[];
   updatedAt?: string;
@@ -42,9 +44,11 @@ export function computeSubtasksHash(subtasks: Subtask[]): string {
 }
 
 export function computeMilestoneSyncHash(m: Milestone): string {
+  const owners = getMilestoneOwners(m);
   const normalized = {
     title: (m.title || '').trim(),
-    owner: (m.owner || '').trim(),
+    owner: owners[0] ?? '',
+    owners,
     status: m.status,
     startDate: m.startDate,
     endDate: m.endDate,
@@ -63,24 +67,28 @@ export function computeMilestoneSyncHash(m: Milestone): string {
 }
 
 export function createBaseSnapshot(m: Milestone): MilestoneBaseSnapshot {
+  const owners = getMilestoneOwners(m);
   return {
     title: (m.title || '').trim(),
     startDate: m.startDate,
     endDate: m.endDate,
     status: m.status,
-    owner: (m.owner || '').trim(),
+    owner: owners[0] ?? (m.owner || '').trim(),
+    ...(owners.length > 1 || (Array.isArray(m.owners) && m.owners.length > 0) ? { owners } : {}),
     briefing: (m.briefing || '').trim(),
     subtasksHash: computeSubtasksHash(m.subtasks || [])
   };
 }
 
 export function serializeHotaruMeta(m: Milestone): string {
+  const owners = getMilestoneOwners(m);
   const payload: HotaruMetaPayload = {
     id: m.id,
     startDate: m.startDate,
     endDate: m.endDate,
     status: m.status,
-    owner: m.owner,
+    owner: owners[0] ?? m.owner,
+    ...(owners.length > 1 ? { owners } : {}),
     isDiamond: Boolean(m.isDiamond),
     predecessors: m.predecessors || [],
     ...(m.updatedAt ? { updatedAt: m.updatedAt } : {}),
@@ -132,7 +140,7 @@ export function extractBriefingFromMarkdown(body: string | null): string {
 export function formatGitHubIssueBody(
   m: Milestone,
   allMilestones: Milestone[] = [],
-  resolvedAssignee?: string
+  resolvedAssignee?: string | string[]
 ): string {
   const parts: string[] = [];
 
@@ -145,8 +153,18 @@ export function formatGitHubIssueBody(
     return found ? `${pid} (${found.title})` : pid;
   });
 
-  const ghUser = (resolvedAssignee || m.githubAssignee || '').trim();
-  const ownerDisplay = ghUser ? `@${ghUser}` : m.owner;
+  const resolvedList = Array.isArray(resolvedAssignee)
+    ? resolvedAssignee.map(s => s.trim()).filter(Boolean)
+    : resolvedAssignee && resolvedAssignee.trim()
+      ? [resolvedAssignee.trim()]
+      : [];
+  const ghUser = (m.githubAssignee || '').trim();
+  const ownerDisplay =
+    resolvedList.length > 0
+      ? resolvedList.map(u => `@${u}`).join(', ')
+      : ghUser
+        ? `@${ghUser}`
+        : formatMilestoneOwners(m);
 
   const scheduleLines = [
     '### 📅 마일스톤 일정',
@@ -256,7 +274,7 @@ export function generateProjectBriefingMarkdown(
   if (dueThisWeek.length > 0) {
     lines.push('## 📅 금주 마감 (7일 이내)');
     for (const m of dueThisWeek) {
-      lines.push(`- **[${m.id}] ${m.title}** (~${m.endDate}, 담당: ${m.owner}, 상태: ${m.status})`);
+      lines.push(`- **[${m.id}] ${m.title}** (~${m.endDate}, 담당: ${formatMilestoneOwners(m)}, 상태: ${m.status})`);
     }
     lines.push('');
   }
@@ -266,7 +284,7 @@ export function generateProjectBriefingMarkdown(
     for (const m of criticalChain) {
       const done = m.subtasks.filter(s => s.done).length;
       const brief = m.briefing ? ` — ${m.briefing.replace(/\s+/g, ' ').slice(0, 70)}` : '';
-      lines.push(`- **[${m.id}] ${m.title}** (${m.startDate}~${m.endDate}, ${m.owner}, ${done}/${m.subtasks.length})${brief}`);
+      lines.push(`- **[${m.id}] ${m.title}** (${m.startDate}~${m.endDate}, ${formatMilestoneOwners(m)}, ${done}/${m.subtasks.length})${brief}`);
     }
     lines.push('');
   }
@@ -282,7 +300,7 @@ export function generateProjectBriefingMarkdown(
   if (priorityQueue.length > 0) {
     lines.push('## ⚡ 우선 작업 큐');
     for (const m of priorityQueue) {
-      lines.push(`1. [${m.id}] ${m.title} (${m.status}, 마감 ${m.endDate}, 담당 ${m.owner})`);
+      lines.push(`1. [${m.id}] ${m.title} (${m.status}, 마감 ${m.endDate}, 담당 ${formatMilestoneOwners(m)})`);
     }
   }
 

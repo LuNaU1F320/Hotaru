@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage } from '../server/hotaru-core.mjs';
+import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage, formatMilestoneOwners, getMilestoneOwners } from '../server/hotaru-core.mjs';
 import { buildPlanDocLinkFromFile, buildPlanDocSnapshot } from './plan-doc.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
@@ -128,7 +128,7 @@ export function registerHotaruMcpTools(server, backend) {
             if (format === 'json') return okResult(JSON.stringify(m, null, 2));
             const md = [
               `# [${m.id}] ${m.title}`,
-              `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${m.owner} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}`,
+              `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${formatMilestoneOwners(m)} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}`,
               `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
               m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
               `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
@@ -193,7 +193,7 @@ export function registerHotaruMcpTools(server, backend) {
           }
           if (filters.owner) {
             const q = filters.owner.toLowerCase();
-            items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+            items = items.filter(m => getMilestoneOwners(m).some(o => o.toLowerCase().includes(q)));
           }
           if (filters.hasActiveBlocker !== undefined) {
             items = items.filter(m => {
@@ -221,7 +221,8 @@ export function registerHotaruMcpTools(server, backend) {
       inputSchema: {
         id: z.string().optional().describe('직접 지정할 ID (예: "P1", "UI-01"). 생략 시 단계별 자동 채번(프로토타입 P · 알파 A · 베타 B · 릴리즈 R · 미지정 M)'),
         title: z.string().min(1).describe('마일스톤 제목'),
-        owner: z.string().optional().describe('담당자. 생략 시 현재 앱에 접속한 계정(프로필 닉네임)으로 지정'),
+        owner: z.string().optional().describe('대표 담당자. 생략 시 현재 앱에 접속한 계정(프로필 닉네임)으로 지정'),
+        owners: z.array(z.string()).optional().describe('복수 담당자 이름 배열 (예: ["김철수", "이영희"]). 지정 시 대표 owner도 첫 번째 항목으로 자동 동기화'),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('시작일 (YYYY-MM-DD)'),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('종료일 (YYYY-MM-DD)'),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional().default('on_track'),
@@ -291,6 +292,7 @@ export function registerHotaruMcpTools(server, backend) {
         milestoneId: z.string().describe('대상 마일스톤 ID (예: "M2")'),
         title: z.string().optional(),
         owner: z.string().optional(),
+        owners: z.array(z.string()).optional().describe('복수 담당자 이름 배열 (예: ["김철수", "이영희"]). 빈 배열이면 미지정으로 변경'),
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional(),
         stage: stageSchema.optional().describe('칸반 단계 (todo/in_progress/review/done)'),
         phase: phaseSchema.nullable().optional().describe('태스크 단계 (prototype/alpha/beta/release, null로 지정 시 해제)'),

@@ -1,4 +1,5 @@
 import { Milestone } from '../types/milestone';
+import { getMilestoneOwners, milestoneHasOwner } from './milestoneOwners';
 
 export const MILESTONE_CATEGORIES = [
   '기능 개발',
@@ -37,8 +38,9 @@ export interface MilestoneFilterCriteria {
 export function getUniqueOwners(milestones: Milestone[]): string[] {
   const set = new Set<string>();
   for (const m of milestones) {
-    const owner = (m.owner || '').trim();
-    if (owner) set.add(owner);
+    for (const owner of getMilestoneOwners(m)) {
+      if (owner) set.add(owner);
+    }
   }
   return Array.from(set);
 }
@@ -58,7 +60,7 @@ export function getFilteredMilestones(
   const q = criteria.searchQuery.trim().toLowerCase();
 
   return milestones.filter(m => {
-    if (criteria.filterOwner !== 'all' && m.owner !== criteria.filterOwner) {
+    if (criteria.filterOwner !== 'all' && !milestoneHasOwner(m, criteria.filterOwner)) {
       return false;
     }
 
@@ -96,7 +98,7 @@ export function getFilteredMilestones(
     if (q) {
       const matchesTitle = m.title.toLowerCase().includes(q);
       const matchesId = m.id.toLowerCase().includes(q);
-      const matchesOwner = (m.owner || '').toLowerCase().includes(q);
+      const matchesOwner = getMilestoneOwners(m).some(o => o.toLowerCase().includes(q));
       const matchesSubtask = m.subtasks.some(s => s.title.toLowerCase().includes(q));
       if (!matchesTitle && !matchesId && !matchesOwner && !matchesSubtask) {
         return false;

@@ -96,7 +96,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ onOpenAddModal }) => {
                       <KanbanCard
                         milestone={m}
                         stage={stage.id}
-                        member={members.find(tm => tm.name === m.owner)}
+                        members={members}
                         today={today}
                         waitingPredecessors={waitingCount(m.predecessors)}
                         isSelected={selectedId === m.id}
@@ -127,7 +127,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ onOpenAddModal }) => {
             <KanbanCard
               milestone={ghostMilestone}
               stage={stageById.get(ghostMilestone.id) ?? 'todo'}
-              member={members.find(tm => tm.name === ghostMilestone.owner)}
+              members={members}
               today={today}
               waitingPredecessors={waitingCount(ghostMilestone.predecessors)}
               isSelected={false}

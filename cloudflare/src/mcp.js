@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
-import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage } from './shared/hotaru-core.mjs';
+import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage, formatMilestoneOwners, getMilestoneOwners } from './shared/hotaru-core.mjs';
 import { buildPlanDocFromInlineBody } from './shared/plan-doc-pure.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
@@ -82,7 +82,7 @@ function registerWorkerMcpTools(server, backend, listProjects) {
           const stage = deriveStage(m);
           return okResult([
             `# ${m.id}: ${m.title}`,
-            `- 담당자: ${m.owner || '미지정'} | 상태: ${m.status} | 단계: ${STAGE_LABELS[stage] || stage}`,
+            `- 담당자: ${formatMilestoneOwners(m)} | 상태: ${m.status} | 단계: ${STAGE_LABELS[stage] || stage}`,
             `- 기간: ${m.startDate} ~ ${m.endDate}`,
             m.briefing ? `\n## 브리핑\n${m.briefing}` : ''
           ].filter(Boolean).join('\n'));
@@ -108,6 +108,7 @@ function registerWorkerMcpTools(server, backend, listProjects) {
         stage: stageSchema.optional(),
         phase: z.union([phaseSchema, z.literal('unassigned')]).optional(),
         owner: z.string().optional(),
+        owners: z.array(z.string()).optional(),
         hasOpenBlockers: z.boolean().optional()
       }
     },
@@ -118,7 +119,7 @@ function registerWorkerMcpTools(server, backend, listProjects) {
         if (stage) items = items.filter(m => deriveStage(m) === stage);
         if (phase === 'unassigned') items = items.filter(m => !m.phase);
         else if (phase) items = items.filter(m => m.phase === phase);
-        if (owner) items = items.filter(m => (m.owner || '').toLowerCase().includes(owner.toLowerCase()));
+        if (owner) items = items.filter(m => getMilestoneOwners(m).some(o => o.toLowerCase().includes(owner.toLowerCase())));
         if (hasOpenBlockers) items = items.filter(m => (m.blockers || []).some(b => !b.resolved));
         return okResult(`조회된 마일스톤: ${items.length}건`, items);
       } catch (err) {
@@ -138,6 +139,7 @@ function registerWorkerMcpTools(server, backend, listProjects) {
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         owner: z.string().optional(),
+        owners: z.array(z.string()).optional(),
         status: z.enum(['on_track', 'at_risk', 'delayed', 'completed']).optional(),
         stage: stageSchema.optional(),
         phase: phaseSchema.optional(),
@@ -189,6 +191,7 @@ function registerWorkerMcpTools(server, backend, listProjects) {
         milestoneId: z.string(),
         title: z.string().optional(),
         owner: z.string().optional(),
+        owners: z.array(z.string()).optional(),
         status: z.enum(['on_track', 'at_risk', 'delayed', 'completed']).optional(),
         stage: stageSchema.optional(),
         phase: z.union([phaseSchema, z.null()]).optional(),

@@ -137,4 +137,18 @@ describe('field-level milestone storage', () => {
     write(migrated, readMilestones(Y, legacyMap));
     expect(read(migrated)).toEqual([ms('M1')]);
   });
+
+  it('merges concurrent offline additions to multi-owner lists without breaking single-owner round-trips', () => {
+    const pair = offlinePair([ms('M1', { owner: 'Alice' })]);
+    const baseA = find(pair.a, 'M1');
+    const baseB = find(pair.b, 'M1');
+    write(pair.a, [{ ...baseA, owner: 'Alice', owners: ['Alice', 'Bob'] }]);
+    write(pair.b, [{ ...baseB, owner: 'Alice', owners: ['Alice', 'Charlie'] }]);
+    pair.reconnect();
+
+    const mergedA = find(pair.a, 'M1');
+    const mergedB = find(pair.b, 'M1');
+    expect(mergedA.owners?.slice().sort()).toEqual(['Alice', 'Bob', 'Charlie']);
+    expect(mergedB.owners).toEqual(mergedA.owners);
+  });
 });

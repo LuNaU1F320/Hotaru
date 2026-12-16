@@ -4,7 +4,7 @@ import { Milestone, MilestoneStage, MilestoneStatus, TeamMember } from '../../ty
 import { diffDays, shortDate } from '../../engine/dateUtils';
 import { inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { getPhaseMeta } from '../../utils/milestonePhase';
-import { colorProps } from '../../utils/avatarColor';
+import { OwnerBadges } from '../common/OwnerBadges';
 
 const STATUS_BADGE: Record<MilestoneStatus, { label: string; className: string }> = {
   on_track: { label: '정상', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
@@ -15,7 +15,7 @@ const STATUS_BADGE: Record<MilestoneStatus, { label: string; className: string }
 interface KanbanCardProps {
   milestone: Milestone;
   stage: MilestoneStage;
-  member?: TeamMember;
+  members: TeamMember[];
   today: string;
   waitingPredecessors: number;
   isSelected: boolean;
@@ -37,7 +37,7 @@ function dueLabel(today: string, endDate: string, stage: MilestoneStage): { text
 export const KanbanCard: React.FC<KanbanCardProps> = ({
   milestone: m,
   stage,
-  member,
+  members,
   today,
   waitingPredecessors,
   isSelected,
@@ -53,8 +53,6 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
   const unresolvedBlockers = m.blockers.filter(b => b.tag === '블로커 발생' && !b.resolved).length;
   const status = STATUS_BADGE[m.status] ?? STATUS_BADGE.on_track;
   const due = dueLabel(today, m.endDate, stage);
-  const ownerColorProps = colorProps(member?.color, 'bg-slate-100 text-slate-700 border-slate-200');
-  const ownerColor = ownerColorProps.className;
   const phaseMeta = getPhaseMeta(m.phase);
 
   return (
@@ -80,9 +78,7 @@ export const KanbanCard: React.FC<KanbanCardProps> = ({
 
       <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
         <span className="font-mono text-slate-400">{m.id}</span>
-        <span className={`inline-flex items-center px-1.5 rounded border font-semibold max-w-[110px] truncate ${ownerColor}`} style={ownerColorProps.style}>
-          {m.owner}
-        </span>
+        <OwnerBadges milestone={m} members={members} maxVisible={3} chipMaxWidthClass="max-w-[96px]" />
         <span className="px-1.5 rounded bg-slate-100 text-slate-600">{inferMilestoneCategory(m)}</span>
         {phaseMeta && (
           <span className={`px-1.5 rounded border font-semibold ${phaseMeta.badgeClass}`}>

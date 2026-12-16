@@ -3,7 +3,7 @@ import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { shortDate } from '../../engine/dateUtils';
 import { getFilteredMilestones, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { getPhaseMeta } from '../../utils/milestonePhase';
-import { colorProps } from '../../utils/avatarColor';
+import { OwnerBadges } from '../common/OwnerBadges';
 import { Milestone } from '../../types/milestone';
 import { AlertTriangle, GripVertical } from 'lucide-react';
 import { ROW_HEIGHT } from './GanttGrid';
@@ -54,10 +54,6 @@ export const LeftMilestoneRows: React.FC<LeftMilestoneRowsProps> = ({ draggingId
         {visibleMilestones.map(m => {
           const isSelected = selectedId === m.id;
           const cascade = cascadeInfo[m.id];
-          const member = members.find(tm => tm.name === m.owner) || {
-            name: m.owner,
-            color: 'bg-slate-100 text-slate-700 border-slate-200'
-          };
 
           const totalSub = m.subtasks.length;
           const doneSub = m.subtasks.filter(t => t.done).length;
@@ -123,9 +119,14 @@ export const LeftMilestoneRows: React.FC<LeftMilestoneRowsProps> = ({ draggingId
                     )}
                   </div>
                   <div className="flex items-center gap-1.5 mt-1 min-w-0">
-                    <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold border shrink-0 max-w-[84px] truncate ${colorProps(member.color).className}`} style={colorProps(member.color).style}>
-                      {m.owner}
-                    </span>
+                    <OwnerBadges
+                      milestone={m}
+                      members={members}
+                      maxVisible={1}
+                      chipMaxWidthClass="max-w-[76px]"
+                      sizeClass="px-1.5 py-0.2 text-[10px]"
+                      wrap={false}
+                    />
                     <span className="text-[10px] text-slate-400 truncate">{category}</span>
                     <span className="text-[10px] text-slate-400 shrink-0">
                       {shortDate(m.startDate)}–{shortDate(m.endDate)}

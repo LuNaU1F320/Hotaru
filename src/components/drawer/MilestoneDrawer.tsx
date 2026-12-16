@@ -11,7 +11,9 @@ import { MilestoneStage, MilestoneStatus } from '../../types/milestone';
 import { STAGES, getMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
 import { MILESTONE_CATEGORIES, inferMilestoneCategory } from '../../utils/milestoneFilters';
+import { getMilestoneOwners, UNASSIGNED_OWNER } from '../../utils/milestoneOwners';
 import { openExternalUrl } from '../../utils/externalLink';
+import { OwnersPicker } from '../common/OwnersPicker';
 import { X, Trash2, UserPlus, ExternalLink, GitBranch, Database, RefreshCw, FileText, Unlink, Check } from 'lucide-react';
 
 export const MilestoneDrawer: React.FC = () => {
@@ -76,14 +78,17 @@ export const MilestoneDrawer: React.FC = () => {
 
   const handleCreateMember = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMemberName.trim()) return;
+    const trimmed = newMemberName.trim();
+    if (!trimmed) return;
 
     addTeamMember({
-      name: newMemberName.trim(),
+      name: trimmed,
       role: '팀원',
       color: 'bg-indigo-100 text-indigo-700 border-indigo-200'
     });
-    updateMilestone(milestone.id, { owner: newMemberName.trim() });
+    const currentOwners = getMilestoneOwners(milestone).filter(n => n !== UNASSIGNED_OWNER);
+    const nextOwners = currentOwners.includes(trimmed) ? currentOwners : [...currentOwners, trimmed];
+    updateMilestone(milestone.id, { owners: nextOwners });
     setNewMemberName('');
     setIsAddingMember(false);
   };
@@ -207,35 +212,34 @@ export const MilestoneDrawer: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="min-w-0">
+              <div className="min-w-0 sm:col-span-2">
                 <div className="flex items-center justify-between gap-1 mb-1.5">
-                  <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider truncate">
-                    담당자
-                  </label>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider truncate">
+                      담당자
+                    </label>
+                    <span className="text-[10px] font-semibold text-slate-400">
+                      {(() => {
+                        const count = getMilestoneOwners(milestone).filter(n => n !== UNASSIGNED_OWNER).length;
+                        return count > 0 ? `${count}명` : '미지정';
+                      })()}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setIsAddingMember(!isAddingMember)}
                     className="text-[10px] font-bold text-indigo-600 hover:text-indigo-700 inline-flex items-center gap-0.5 shrink-0"
                   >
                     <UserPlus className="w-3 h-3" />
-                    {isAddingMember ? '닫기' : '추가'}
+                    {isAddingMember ? '닫기' : '팀원 추가'}
                   </button>
                 </div>
 
-                <select
-                  value={milestone.owner}
-                  onChange={(e) => updateMilestone(milestone.id, { owner: e.target.value })}
-                  className="w-full min-w-0 px-2.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-                >
-                  {members.map(tm => (
-                    <option key={tm.name} value={tm.name}>
-                      {tm.name}
-                    </option>
-                  ))}
-                  {!members.some(m => m.name === milestone.owner) && (
-                    <option value={milestone.owner}>{milestone.owner}</option>
-                  )}
-                </select>
+                <OwnersPicker
+                  selectedOwners={getMilestoneOwners(milestone)}
+                  members={members}
+                  onChange={(nextOwners) => updateMilestone(milestone.id, { owners: nextOwners })}
+                />
               </div>
 
               <div className="min-w-0">
@@ -284,7 +288,7 @@ export const MilestoneDrawer: React.FC = () => {
                 </select>
               </div>
 
-              <div className="min-w-0 sm:col-span-2">
+              <div className="min-w-0">
                 <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 truncate">
                   태스크 단계
                 </label>

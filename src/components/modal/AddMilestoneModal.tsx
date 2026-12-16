@@ -4,9 +4,11 @@ import { Milestone, MilestonePhase, MilestoneStage } from '../../types/milestone
 import { STAGES, isMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
 import { MILESTONE_CATEGORIES } from '../../utils/milestoneFilters';
+import { buildOwnersFields, UNASSIGNED_OWNER } from '../../utils/milestoneOwners';
 import { suggestNextMilestoneId, validateMilestoneId } from '../../utils/milestoneId';
 import { getEffectiveProfile } from '../../utils/projectProfile';
 import { getTodayStr, addDays } from '../../engine/dateUtils';
+import { OwnersPicker } from '../common/OwnersPicker';
 import { X } from 'lucide-react';
 
 interface AddMilestoneModalProps {
@@ -17,16 +19,18 @@ interface AddMilestoneModalProps {
 }
 
 export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, onClose, initialStage }) => {
-  const { milestones, currentProject, userProfile, addMilestone } = useMilestoneStore();
+  const { milestones, currentProject, userProfile, addMilestone, addTeamMember } = useMilestoneStore();
   const members = currentProject?.members || [];
   const effectiveNickname = userProfile
     ? getEffectiveProfile(userProfile, currentProject?.id).nickname.trim()
     : '';
-  const defaultOwner = effectiveNickname || members[0]?.name || '미지정';
+  const defaultOwner = effectiveNickname || members[0]?.name || UNASSIGNED_OWNER;
 
   const today = getTodayStr();
   const [title, setTitle] = useState('');
-  const [owner, setOwner] = useState(defaultOwner);
+  const [owners, setOwners] = useState<string[]>(() =>
+    defaultOwner && defaultOwner !== UNASSIGNED_OWNER ? [defaultOwner] : []
+  );
   const [category, setCategory] = useState<string>(MILESTONE_CATEGORIES[0]);
   const [pred, setPred] = useState('');
   const [startDate, setStartDate] = useState(today);
@@ -40,7 +44,7 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
 
   useEffect(() => {
     if (isOpen) {
-      setOwner(defaultOwner);
+      setOwners(defaultOwner && defaultOwner !== UNASSIGNED_OWNER ? [defaultOwner] : []);
       setStage(initialStage ?? '');
       setPhase('');
       setCustomId(suggestNextMilestoneId(milestones, ''));
@@ -68,11 +72,13 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
     if (!title.trim() || !startDate || !endDate || idError) return;
 
     const newId = customId.trim();
+    const ownerFields = buildOwnersFields(owners, owners.length > 1);
 
     const newMilestone: Milestone = {
       id: newId,
       title: title.trim(),
-      owner,
+      owner: ownerFields.owner,
+      ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
       category,
       status: 'on_track',
       startDate,
@@ -95,8 +101,8 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs select-none">
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70 shrink-0">
           <h3 className="text-sm font-bold text-slate-900">새 마일스톤 추가</h3>
           <button
             onClick={onClose}
@@ -106,7 +112,7 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">태스크 ID</label>
@@ -147,24 +153,29 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
             </p>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="min-w-0">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">담당자</label>
-              <select
-                value={owner}
-                onChange={(e) => setOwner(e.target.value)}
-                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-xl"
-              >
-                {members.map(tm => (
-                  <option key={tm.name} value={tm.name}>
-                    {tm.name}
-                  </option>
-                ))}
-                {owner && !members.some(tm => tm.name === owner) && (
-                  <option value={owner}>{owner}</option>
-                )}
-              </select>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700">담당자</label>
+              <span className="text-[11px] text-slate-400">
+                {owners.length > 0 ? `${owners.length}명 선택` : '미지정'}
+              </span>
             </div>
+            <OwnersPicker
+              selectedOwners={owners}
+              members={members}
+              onChange={setOwners}
+              onAddMember={(name) => {
+                addTeamMember({
+                  name,
+                  role: '팀원',
+                  color: 'bg-indigo-100 text-indigo-700 border-indigo-200'
+                });
+                setOwners(prev => (prev.includes(name) ? prev : [...prev, name]));
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 mb-1">기능</label>
               <select

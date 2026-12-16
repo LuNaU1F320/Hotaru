@@ -12,6 +12,76 @@ export function getTodayStr() {
   return `${y}-${m}-${day}`;
 }
 
+// --- Multi-assignee helpers (keep in sync with src/utils/milestoneOwners.ts) ---
+export const UNASSIGNED_OWNER = '미지정';
+
+export function normalizeOwnerList(owners = []) {
+  const seen = new Set();
+  const cleaned = [];
+  for (const raw of owners) {
+    if (typeof raw !== 'string') continue;
+    const name = raw.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    cleaned.push(name);
+  }
+  const concrete = cleaned.filter(name => name !== UNASSIGNED_OWNER);
+  return concrete.length > 0 ? concrete : cleaned.length > 0 ? [UNASSIGNED_OWNER] : [];
+}
+
+export function getMilestoneOwners(milestone) {
+  if (Array.isArray(milestone?.owners) && milestone.owners.length > 0) {
+    const normalized = normalizeOwnerList(milestone.owners);
+    if (normalized.length > 0) return normalized;
+  }
+  const single = String(milestone?.owner ?? '').trim();
+  return single ? [single] : [];
+}
+
+export function formatMilestoneOwners(milestone, emptyLabel = UNASSIGNED_OWNER) {
+  const owners = getMilestoneOwners(milestone);
+  return owners.length > 0 ? owners.join(', ') : emptyLabel;
+}
+
+export function areOwnerListsEqual(a = [], b = []) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function buildOwnersFields(owners = [], keepSingleArray = false) {
+  const normalized = normalizeOwnerList(owners).filter(name => name !== UNASSIGNED_OWNER);
+  if (normalized.length === 0) return { owner: UNASSIGNED_OWNER, owners: undefined };
+  return {
+    owner: normalized[0],
+    ...(normalized.length > 1 || keepSingleArray ? { owners: normalized } : { owners: undefined })
+  };
+}
+
+export function applyOwnersFields(milestone, resolved) {
+  const next = { ...milestone, owner: resolved.owner };
+  if (resolved.owners && resolved.owners.length > 0) next.owners = resolved.owners;
+  else delete next.owners;
+  return next;
+}
+
+export function resolveOwnersPatch(current, patch = {}) {
+  const hasOwners = 'owners' in patch;
+  const hasOwner = 'owner' in patch;
+  if (!hasOwners && !hasOwner) return null;
+  if (hasOwners && patch.owners !== undefined) {
+    return buildOwnersFields(patch.owners, Array.isArray(current?.owners));
+  }
+  const single = String(patch.owner ?? '').trim();
+  if (!single || single === UNASSIGNED_OWNER) return { owner: UNASSIGNED_OWNER, owners: undefined };
+  return {
+    owner: single,
+    ...(Array.isArray(current?.owners) ? { owners: [single] } : { owners: undefined })
+  };
+}
+
 export function parseDateMs(str) {
   const [y, m, d] = String(str).split('-').map(Number);
   return Date.UTC(y, m - 1, d);
@@ -225,9 +295,11 @@ export function computeSubtasksHash(subtasks) {
 }
 
 export function computeMilestoneSyncHash(m) {
+  const owners = getMilestoneOwners(m);
   const normalized = {
     title: (m.title || '').trim(),
-    owner: (m.owner || '').trim(),
+    owner: owners[0] ?? '',
+    owners,
     status: m.status,
     startDate: m.startDate,
     endDate: m.endDate,
@@ -246,24 +318,28 @@ export function computeMilestoneSyncHash(m) {
 }
 
 export function createBaseSnapshot(m) {
+  const owners = getMilestoneOwners(m);
   return {
     title: (m.title || '').trim(),
     startDate: m.startDate,
     endDate: m.endDate,
     status: m.status,
-    owner: (m.owner || '').trim(),
+    owner: owners[0] ?? (m.owner || '').trim(),
+    ...(owners.length > 1 || (Array.isArray(m.owners) && m.owners.length > 0) ? { owners } : {}),
     briefing: (m.briefing || '').trim(),
     subtasksHash: computeSubtasksHash(m.subtasks || [])
   };
 }
 
 export function serializeHotaruMeta(m) {
+  const owners = getMilestoneOwners(m);
   const payload = {
     id: m.id,
     startDate: m.startDate,
     endDate: m.endDate,
     status: m.status,
-    owner: m.owner,
+    owner: owners[0] ?? m.owner,
+    ...(owners.length > 1 ? { owners } : {}),
     isDiamond: Boolean(m.isDiamond),
     predecessors: m.predecessors || [],
     ...(m.updatedAt ? { updatedAt: m.updatedAt } : {}),
@@ -314,8 +390,18 @@ export function formatGitHubIssueBody(m, allMilestones = [], resolvedAssignee) {
     const found = allMilestones.find(item => item.id === pid);
     return found ? `${pid} (${found.title})` : pid;
   });
-  const ghUser = String(resolvedAssignee || m.githubAssignee || '').trim();
-  const ownerDisplay = ghUser ? `@${ghUser}` : m.owner;
+  const resolvedList = Array.isArray(resolvedAssignee)
+    ? resolvedAssignee.map(s => String(s || '').trim()).filter(Boolean)
+    : resolvedAssignee && String(resolvedAssignee).trim()
+      ? [String(resolvedAssignee).trim()]
+      : [];
+  const ghUser = String(m.githubAssignee || '').trim();
+  const ownerDisplay =
+    resolvedList.length > 0
+      ? resolvedList.map(u => `@${u}`).join(', ')
+      : ghUser
+        ? `@${ghUser}`
+        : formatMilestoneOwners(m);
   const sched = [
     '### 📅 마일스톤 일정',
     `- **ID**: \`${m.id}\``,
@@ -403,7 +489,7 @@ export function generateProjectBriefingMarkdown(projectName, milestones, targetL
   if (dueThisWeek.length > 0) {
     lines.push('## 📅 금주 마감 (7일 이내)');
     for (const m of dueThisWeek) {
-      lines.push(`- **[${m.id}] ${m.title}** (~${m.endDate}, 담당: ${m.owner}, 상태: ${m.status})`);
+      lines.push(`- **[${m.id}] ${m.title}** (~${m.endDate}, 담당: ${formatMilestoneOwners(m)}, 상태: ${m.status})`);
     }
     lines.push('');
   }
@@ -419,7 +505,7 @@ export function generateProjectBriefingMarkdown(projectName, milestones, targetL
   if (priorityQueue.length > 0) {
     lines.push('## ⚡ 우선 작업 큐');
     for (const m of priorityQueue) {
-      lines.push(`1. [${m.id}] ${m.title} (${m.status}, 마감 ${m.endDate}, 담당 ${m.owner})`);
+      lines.push(`1. [${m.id}] ${m.title} (${m.status}, 마감 ${m.endDate}, 담당 ${formatMilestoneOwners(m)})`);
     }
   }
 
@@ -430,11 +516,12 @@ export function mergeFieldsThreeWay(base, appItem, remotePatch, policy = 'latest
   const conflicts = [];
   const changedFieldsFromRemote = [];
   const changedFieldsFromApp = [];
-  const merged = {
+  let merged = {
     ...appItem,
     subtasks: [...(appItem.subtasks || [])],
     blockers: [...(appItem.blockers || [])],
-    predecessors: [...(appItem.predecessors || [])]
+    predecessors: [...(appItem.predecessors || [])],
+    ...(Array.isArray(appItem.owners) ? { owners: [...appItem.owners] } : {})
   };
   const baseline = base || createBaseSnapshot(appItem);
 
@@ -447,7 +534,7 @@ export function mergeFieldsThreeWay(base, appItem, remotePatch, policy = 'latest
     return remoteTime >= appTime ? remoteVal : appVal;
   };
 
-  for (const field of ['title', 'startDate', 'endDate', 'status', 'owner', 'briefing']) {
+  for (const field of ['title', 'startDate', 'endDate', 'status', 'briefing']) {
     if (remotePatch[field] === undefined) continue;
     const baseVal = baseline[field] ?? '';
     const appVal = appItem[field] ?? '';
@@ -459,6 +546,27 @@ export function mergeFieldsThreeWay(base, appItem, remotePatch, policy = 'latest
     if (remChanged && !appChanged) merged[field] = remVal;
     else if (remChanged && appChanged && remVal !== appVal) {
       merged[field] = resolveConflict(field, appVal, remVal);
+    }
+  }
+
+  if (remotePatch.owners !== undefined || remotePatch.owner !== undefined) {
+    const baseOwners = getMilestoneOwners(baseline);
+    const appOwners = getMilestoneOwners(appItem);
+    const remOwners = remotePatch.owners !== undefined
+      ? normalizeOwnerList(remotePatch.owners)
+      : getMilestoneOwners({ owner: remotePatch.owner ?? '' });
+    const appChanged = !areOwnerListsEqual(appOwners, baseOwners);
+    const remChanged = !areOwnerListsEqual(remOwners, baseOwners);
+    if (appChanged) changedFieldsFromApp.push('owner');
+    if (remChanged) changedFieldsFromRemote.push('owner');
+    let chosenOwners = null;
+    if (remChanged && !appChanged) chosenOwners = remOwners;
+    else if (remChanged && appChanged && !areOwnerListsEqual(remOwners, appOwners)) {
+      chosenOwners = resolveConflict('owner', appOwners, remOwners);
+    }
+    if (chosenOwners !== null) {
+      const keepArray = Array.isArray(appItem.owners) || Array.isArray(remotePatch.owners) || chosenOwners.length > 1;
+      merged = applyOwnersFields(merged, buildOwnersFields(chosenOwners, keepArray));
     }
   }
 
@@ -653,18 +761,27 @@ async function fetchRepoAssigneesOnServer(token, repo) {
   return [];
 }
 
-function resolveGitHubAssigneeOnServer(milestone, repoAssignees = [], authenticatedLogin = null) {
+function resolveGitHubAssigneesOnServer(milestone, repoAssignees = [], authenticatedLogin = null) {
   const lowerMap = new Map(repoAssignees.map(l => [l.toLowerCase(), l]));
+  const matched = [];
+  const pushUnique = login => {
+    if (login && !matched.includes(login)) matched.push(login);
+  };
+  for (const owner of getMilestoneOwners(milestone)) {
+    const resolved = lowerMap.get(owner.trim().toLowerCase());
+    if (resolved) pushUnique(resolved);
+  }
   const explicit = String(milestone.githubAssignee || '').trim();
   if (explicit) {
-    return lowerMap.get(explicit.toLowerCase()) || (repoAssignees.length === 0 ? explicit : undefined);
+    const resolvedExplicit = lowerMap.get(explicit.toLowerCase()) || (repoAssignees.length === 0 ? explicit : undefined);
+    if (resolvedExplicit) pushUnique(resolvedExplicit);
+    return matched;
   }
-  const owner = String(milestone.owner || '').trim().toLowerCase();
-  if (owner && lowerMap.has(owner)) return lowerMap.get(owner);
+  if (matched.length > 0) return matched;
   if (authenticatedLogin) {
-    return lowerMap.get(authenticatedLogin.toLowerCase()) || authenticatedLogin;
+    return [lowerMap.get(authenticatedLogin.toLowerCase()) || authenticatedLogin];
   }
-  return undefined;
+  return [];
 }
 
 export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allMilestones = [], assigneeLogin) {
@@ -675,17 +792,21 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token.trim()}` } : {})
   };
-  let resolvedAssignee = assigneeLogin;
-  if (resolvedAssignee === undefined && token && token.trim()) {
+  let resolvedAssignees = Array.isArray(assigneeLogin)
+    ? assigneeLogin.filter(Boolean)
+    : assigneeLogin
+      ? [assigneeLogin]
+      : [];
+  if (assigneeLogin === undefined && token && token.trim()) {
     const [authUser, repoAssignees] = await Promise.all([
       fetchAuthenticatedGitHubUserOnServer(token),
       fetchRepoAssigneesOnServer(token, cleaned)
     ]);
-    resolvedAssignee = resolveGitHubAssigneeOnServer(milestone, repoAssignees, authUser?.login);
+    resolvedAssignees = resolveGitHubAssigneesOnServer(milestone, repoAssignees, authUser?.login);
   }
-  const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignee);
+  const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignees);
   const state = deriveGitHubIssueState(milestone);
-  const assigneesPayload = resolvedAssignee ? { assignees: [resolvedAssignee] } : {};
+  const assigneesPayload = resolvedAssignees.length > 0 ? { assignees: resolvedAssignees } : {};
 
   if (milestone.githubIssueNumber) {
     const res = await nodeFetchJson(`https://api.github.com/repos/${cleaned}/issues/${milestone.githubIssueNumber}`, {
@@ -700,7 +821,7 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
         issueUrl: res.data.html_url,
         updatedAt: res.data.updated_at,
         syncedHash: computeMilestoneSyncHash(milestone),
-        assigneeLogin: res.data.assignee?.login || resolvedAssignee
+        assigneeLogin: res.data.assignee?.login || res.data.assignees?.[0]?.login || resolvedAssignees[0]
       };
     }
     if (res.status !== 404 && res.status !== 410) {
@@ -726,7 +847,7 @@ export async function pushMilestoneToGitHubOnServer(token, repo, milestone, allM
     issueUrl: res.data.html_url,
     updatedAt: res.data.updated_at,
     syncedHash: computeMilestoneSyncHash(milestone),
-    assigneeLogin: res.data.assignee?.login || resolvedAssignee
+    assigneeLogin: res.data.assignee?.login || res.data.assignees?.[0]?.login || resolvedAssignees[0]
   };
 }
 
@@ -787,15 +908,29 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
     const isClosed = issue.state === 'closed';
     const labels = (issue.labels || []).map(l => l.name.toLowerCase());
     const status = meta?.status || (isClosed ? 'on_track' : labels.some(n => n.includes('blocker') || n === 'horizon:delayed') ? 'delayed' : labels.some(n => n.includes('risk')) ? 'at_risk' : 'on_track');
-    const issueAssignee = issue.assignee?.login || issue.assignees?.[0]?.login;
+    const issueAssignees = normalizeOwnerList([
+      ...(issue.assignees || []).map(a => a?.login),
+      ...(issue.assignee?.login ? [issue.assignee.login] : [])
+    ]);
+    const issueAssignee = issueAssignees[0];
 
     if (idx !== -1) {
       const existing = working[idx];
       matched.add(existing.id);
+      const assignedOwners =
+        Array.isArray(meta?.owners) && meta.owners.length > 0
+          ? normalizeOwnerList(meta.owners)
+          : meta?.owner
+            ? [meta.owner]
+            : issueAssignees.length > 0
+              ? issueAssignees
+              : getMilestoneOwners(existing);
+      const ownerFields = buildOwnersFields(assignedOwners, assignedOwners.length > 1);
       const remotePatch = {
         title: issue.title,
         status,
-        owner: meta?.owner || issueAssignee || existing.owner,
+        owner: ownerFields.owner,
+        owners: ownerFields.owners,
         startDate: meta?.startDate || existing.startDate,
         endDate: meta?.endDate || existing.endDate,
         briefing: briefing || existing.briefing || '',
@@ -825,8 +960,8 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
         if (merged.changedFieldsFromRemote.length > 0) updatedCount++;
       }
       if (pushLocalChanges && (localChanged || !existing.githubSyncedHash || computeMilestoneSyncHash(next) !== remoteHash)) {
-        const assigneeLogin = resolveGitHubAssigneeOnServer(next, repoAssignees, authUser?.login);
-        const pushRes = await pushMilestoneToGitHubOnServer(token, repo, next, working, assigneeLogin);
+        const assigneeLogins = resolveGitHubAssigneesOnServer(next, repoAssignees, authUser?.login);
+        const pushRes = await pushMilestoneToGitHubOnServer(token, repo, next, working, assigneeLogins);
         next.githubIssueNumber = pushRes.issueNumber;
         next.githubIssueUrl = pushRes.issueUrl;
         next.githubUpdatedAt = pushRes.updatedAt || new Date().toISOString();
@@ -840,10 +975,20 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
       const id = meta?.id && !working.some(m => m.id === meta.id) ? meta.id : `m-gh-${issue.number}`;
       const startDate = meta?.startDate || (issue.created_at ? issue.created_at.slice(0, 10) : today);
       const endDate = meta?.endDate || (issue.milestone?.due_on ? issue.milestone.due_on.slice(0, 10) : addDays(startDate, 10));
+      const assignedOwners =
+        Array.isArray(meta?.owners) && meta.owners.length > 0
+          ? normalizeOwnerList(meta.owners)
+          : meta?.owner
+            ? [meta.owner]
+            : issueAssignees.length > 0
+              ? issueAssignees
+              : [authUser?.login || defaultOwner];
+      const ownerFields = buildOwnersFields(assignedOwners, assignedOwners.length > 1);
       const created = {
         id,
         title: issue.title,
-        owner: meta?.owner || issueAssignee || authUser?.login || defaultOwner,
+        owner: ownerFields.owner,
+        ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
         status,
         startDate,
         endDate: startDate > endDate ? startDate : endDate,
@@ -871,8 +1016,8 @@ export async function syncGitHubOnServer(token, repo, currentMilestones, default
       const m = working[i];
       const needsPush = !m.githubIssueNumber || m.githubSyncedHash !== computeMilestoneSyncHash(m);
       if (!matched.has(m.id) && needsPush) {
-        const assigneeLogin = resolveGitHubAssigneeOnServer(m, repoAssignees, authUser?.login);
-        const pushRes = await pushMilestoneToGitHubOnServer(token, repo, m, working, assigneeLogin);
+        const assigneeLogins = resolveGitHubAssigneesOnServer(m, repoAssignees, authUser?.login);
+        const pushRes = await pushMilestoneToGitHubOnServer(token, repo, m, working, assigneeLogins);
         const updated = {
           ...m,
           githubIssueNumber: pushRes.issueNumber,
@@ -931,14 +1076,28 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
     const isClosed = issue.state === 'closed';
     const labels = (issue.labels || []).map(l => l.name.toLowerCase());
     const status = meta?.status || (isClosed ? 'on_track' : labels.some(n => n.includes('blocker') || n === 'horizon:delayed') ? 'delayed' : labels.some(n => n.includes('risk')) ? 'at_risk' : 'on_track');
-    const issueAssignee = issue.assignee?.login || issue.assignees?.[0]?.login;
+    const issueAssignees = normalizeOwnerList([
+      ...(issue.assignees || []).map(a => a?.login),
+      ...(issue.assignee?.login ? [issue.assignee.login] : [])
+    ]);
+    const issueAssignee = issueAssignees[0];
 
     if (existing) {
       matched.add(existing.id);
+      const assignedOwners =
+        Array.isArray(meta?.owners) && meta.owners.length > 0
+          ? normalizeOwnerList(meta.owners)
+          : meta?.owner
+            ? [meta.owner]
+            : issueAssignees.length > 0
+              ? issueAssignees
+              : getMilestoneOwners(existing);
+      const ownerFields = buildOwnersFields(assignedOwners, assignedOwners.length > 1);
       const remotePatch = {
         title: issue.title,
         status,
-        owner: meta?.owner || issueAssignee || existing.owner,
+        owner: ownerFields.owner,
+        owners: ownerFields.owners,
         startDate: meta?.startDate || existing.startDate,
         endDate: meta?.endDate || existing.endDate,
         briefing: briefing || existing.briefing || '',
@@ -992,6 +1151,15 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
       const id = meta?.id && !currentMilestones.some(m => m.id === meta.id) ? meta.id : `m-gh-${issue.number}`;
       const startDate = meta?.startDate || (issue.created_at ? issue.created_at.slice(0, 10) : today);
       const endDate = meta?.endDate || (issue.milestone?.due_on ? issue.milestone.due_on.slice(0, 10) : addDays(startDate, 10));
+      const assignedOwners =
+        Array.isArray(meta?.owners) && meta.owners.length > 0
+          ? normalizeOwnerList(meta.owners)
+          : meta?.owner
+            ? [meta.owner]
+            : issueAssignees.length > 0
+              ? issueAssignees
+              : [authUser?.login || defaultOwner];
+      const ownerFields = buildOwnersFields(assignedOwners, assignedOwners.length > 1);
       pullItems.push({
         id,
         title: issue.title,
@@ -1003,7 +1171,8 @@ export async function previewGitHubOnServer(token, repo, currentMilestones, defa
         proposedMilestone: {
           id,
           title: issue.title,
-          owner: meta?.owner || issueAssignee || authUser?.login || defaultOwner,
+          owner: ownerFields.owner,
+          ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
           status,
           startDate,
           endDate: startDate > endDate ? startDate : endDate,
@@ -1066,8 +1235,8 @@ export async function pushSelectedToGitHubOnServer(token, repo, currentMilestone
     const m = working[i];
     if (selectedSet && !selectedSet.has(m.id)) continue;
     if (!selectedSet && m.githubIssueNumber && m.githubSyncedHash === computeMilestoneSyncHash(m)) continue;
-    const assigneeLogin = resolveGitHubAssigneeOnServer(m, repoAssignees, authUser?.login);
-    const pushRes = await pushMilestoneToGitHubOnServer(token, repo, m, working, assigneeLogin);
+    const assigneeLogins = resolveGitHubAssigneesOnServer(m, repoAssignees, authUser?.login);
+    const pushRes = await pushMilestoneToGitHubOnServer(token, repo, m, working, assigneeLogins);
     working[i] = {
       ...m,
       githubIssueNumber: pushRes.issueNumber,
@@ -1239,7 +1408,7 @@ function buildHotaruToggleBlock(milestone) {
     toggle: {
       rich_text: [{
         type: 'text',
-        text: { content: `${HOTARU_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${milestone.owner}` }
+        text: { content: `${HOTARU_SYNC_MARKER} ${milestone.id} · 상태: ${milestone.status} · 담당: ${formatMilestoneOwners(milestone)}` }
       }],
       children
     }
@@ -1324,6 +1493,7 @@ export async function previewNotionOnServer(token, rawDbId, currentMilestones, d
     let rawStart = '';
     let rawEnd = '';
     let explicitOwner = '';
+    let explicitOwners;
     let status = 'on_track';
 
     for (const k of Object.keys(props)) {
@@ -1343,10 +1513,20 @@ export async function previewNotionOnServer(token, rawDbId, currentMilestones, d
         if (s.includes('지연') || s.includes('delay') || s.includes('block')) status = 'delayed';
         else if (s.includes('주의') || s.includes('위험') || s.includes('risk')) status = 'at_risk';
       } else if (p.type === 'people' && p.people?.length > 0) {
-        explicitOwner = p.people[0].name || explicitOwner;
+        const names = normalizeOwnerList(p.people.map(person => person?.name));
+        if (names.length > 0) {
+          explicitOwner = names[0];
+          explicitOwners = names.length > 1 ? names : undefined;
+        }
       } else if (p.type === 'rich_text' && (lowerKey.includes('담당') || lowerKey.includes('owner') || lowerKey.includes('assignee'))) {
         const txt = getPlainText(p.rich_text);
-        if (txt) explicitOwner = txt;
+        if (txt) {
+          const parsed = txt.includes(',') ? normalizeOwnerList(txt.split(',')) : [txt];
+          if (parsed.length > 0) {
+            explicitOwner = parsed[0];
+            explicitOwners = parsed.length > 1 ? parsed : undefined;
+          }
+        }
       }
     }
 
@@ -1354,7 +1534,12 @@ export async function previewNotionOnServer(token, rawDbId, currentMilestones, d
     const startDate = rawStart || today;
     const endDate = rawEnd || addDays(startDate, 7);
     const existing = byNotionId.get(page.id);
-    const owner = explicitOwner || existing?.owner || defaultOwner;
+    const ownerFields = explicitOwner
+      ? buildOwnersFields(explicitOwners || [explicitOwner], Boolean(explicitOwners && explicitOwners.length > 1))
+      : existing
+        ? buildOwnersFields(getMilestoneOwners(existing), Array.isArray(existing.owners))
+        : { owner: defaultOwner, owners: undefined };
+    const owner = ownerFields.owner;
     const shouldFetchBlocks = !existing || !existing.notionLastEditedTime || existing.notionLastEditedTime !== page.last_edited_time;
     let briefing;
     let subtasks;
@@ -1378,6 +1563,7 @@ export async function previewNotionOnServer(token, rawDbId, currentMilestones, d
         startDate,
         endDate,
         owner,
+        owners: ownerFields.owners,
         status,
         ...(briefing !== undefined && briefing !== '' ? { briefing } : {}),
         ...(subtasks && subtasks.length > 0 ? { subtasks } : {}),
@@ -1453,6 +1639,7 @@ export async function previewNotionOnServer(token, rawDbId, currentMilestones, d
         id,
         title,
         owner,
+        ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
         status,
         startDate,
         endDate,
@@ -1526,7 +1713,7 @@ export async function pushMilestoneToNotionOnServer(token, rawDbId, milestone, c
     }
   }
   if (schema.ownerRichTextProp) {
-    pageProps[schema.ownerRichTextProp] = { rich_text: [{ text: { content: milestone.owner || '미지정' } }] };
+    pageProps[schema.ownerRichTextProp] = { rich_text: [{ text: { content: formatMilestoneOwners(milestone) } }] };
   }
   if (schema.milestoneIdProp) {
     pageProps[schema.milestoneIdProp] = { rich_text: [{ text: { content: milestone.id } }] };

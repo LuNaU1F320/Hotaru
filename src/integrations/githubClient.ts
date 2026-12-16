@@ -17,6 +17,7 @@ import {
   parseHotaruMeta
 } from './briefingFormatter';
 import { mergeFieldsThreeWay } from './threeWayMerge';
+import { buildOwnersFields, getMilestoneOwners, normalizeOwnerList } from '../utils/milestoneOwners';
 
 export interface GitHubIssue {
   id: number;
@@ -133,24 +134,43 @@ export async function fetchRepoAssignees(
   return [];
 }
 
+export function resolveGitHubAssigneeLogins(
+  milestone: Milestone,
+  repoAssignees: string[],
+  authenticatedLogin?: string | null
+): string[] {
+  const lowerMap = new Map(repoAssignees.map(l => [l.toLowerCase(), l]));
+  const matched: string[] = [];
+  const pushUnique = (login: string | undefined) => {
+    if (login && !matched.includes(login)) matched.push(login);
+  };
+
+  for (const owner of getMilestoneOwners(milestone)) {
+    const resolved = lowerMap.get(owner.trim().toLowerCase());
+    if (resolved) pushUnique(resolved);
+  }
+
+  const explicit = (milestone.githubAssignee || '').trim();
+  if (explicit) {
+    const resolvedExplicit =
+      lowerMap.get(explicit.toLowerCase()) || (repoAssignees.length === 0 ? explicit : undefined);
+    if (resolvedExplicit) pushUnique(resolvedExplicit);
+    return matched;
+  }
+
+  if (matched.length > 0) return matched;
+  if (authenticatedLogin) {
+    return [lowerMap.get(authenticatedLogin.toLowerCase()) || authenticatedLogin];
+  }
+  return [];
+}
+
 export function resolveGitHubAssigneeLogin(
   milestone: Milestone,
   repoAssignees: string[],
   authenticatedLogin?: string | null
 ): string | undefined {
-  const lowerMap = new Map(repoAssignees.map(l => [l.toLowerCase(), l]));
-  const explicit = (milestone.githubAssignee || '').trim();
-  if (explicit) {
-    return lowerMap.get(explicit.toLowerCase()) || (repoAssignees.length === 0 ? explicit : undefined);
-  }
-  const owner = (milestone.owner || '').trim().toLowerCase();
-  if (owner && lowerMap.has(owner)) {
-    return lowerMap.get(owner);
-  }
-  if (authenticatedLogin) {
-    return lowerMap.get(authenticatedLogin.toLowerCase()) || authenticatedLogin;
-  }
-  return undefined;
+  return resolveGitHubAssigneeLogins(milestone, repoAssignees, authenticatedLogin)[0];
 }
 
 /**
@@ -361,7 +381,7 @@ export async function pushMilestoneToGitHub(
   repo: string,
   milestone: Milestone,
   allMilestones: Milestone[] = [],
-  assigneeLogin?: string
+  assigneeLogin?: string | string[]
 ): Promise<{
   issueNumber: number;
   issueUrl: string;
@@ -371,17 +391,21 @@ export async function pushMilestoneToGitHub(
 }> {
   const cleanRepo = cleanGitHubRepo(repo);
   const headers = buildGitHubHeaders(token, true);
-  let resolvedAssignee = assigneeLogin;
-  if (resolvedAssignee === undefined && token.trim()) {
+  let resolvedAssignees: string[] = Array.isArray(assigneeLogin)
+    ? assigneeLogin.filter(Boolean)
+    : assigneeLogin
+      ? [assigneeLogin]
+      : [];
+  if (assigneeLogin === undefined && token.trim()) {
     const [authUser, repoAssignees] = await Promise.all([
       fetchAuthenticatedGitHubUser(token),
       fetchRepoAssignees(token, cleanRepo)
     ]);
-    resolvedAssignee = resolveGitHubAssigneeLogin(milestone, repoAssignees, authUser?.login);
+    resolvedAssignees = resolveGitHubAssigneeLogins(milestone, repoAssignees, authUser?.login);
   }
-  const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignee);
+  const body = formatGitHubIssueBody(milestone, allMilestones, resolvedAssignees);
   const state = deriveGitHubIssueState(milestone);
-  const assigneesPayload = resolvedAssignee ? { assignees: [resolvedAssignee] } : {};
+  const assigneesPayload = resolvedAssignees.length > 0 ? { assignees: resolvedAssignees } : {};
 
   if (milestone.githubIssueNumber) {
     const res = await universalFetch(
@@ -405,7 +429,7 @@ export async function pushMilestoneToGitHub(
         issueUrl: res.data.html_url,
         updatedAt: res.data.updated_at,
         syncedHash: computeMilestoneSyncHash(milestone),
-        assigneeLogin: res.data.assignee?.login || resolvedAssignee
+        assigneeLogin: res.data.assignee?.login || res.data.assignees?.[0]?.login || resolvedAssignees[0]
       };
     }
 
@@ -448,7 +472,7 @@ export async function pushMilestoneToGitHub(
     issueUrl: res.data.html_url,
     updatedAt: res.data.updated_at,
     syncedHash: computeMilestoneSyncHash(milestone),
-    assigneeLogin: res.data.assignee?.login || resolvedAssignee
+    assigneeLogin: res.data.assignee?.login || res.data.assignees?.[0]?.login || resolvedAssignees[0]
   };
 }
 
@@ -563,8 +587,20 @@ export async function syncGitHubBidirectional(
       startDate = addDays(endDate, -7);
     }
 
-    const assignedOwner =
-      meta?.owner || issue.assignee?.login || issue.assignees?.[0]?.login || defaultOwner;
+    const issueAssignees = normalizeOwnerList([
+      ...(issue.assignees || []).map(a => a.login),
+      ...(issue.assignee?.login ? [issue.assignee.login] : [])
+    ]);
+    const assignedOwners =
+      Array.isArray(meta?.owners) && meta.owners.length > 0
+        ? normalizeOwnerList(meta.owners)
+        : meta?.owner
+          ? [meta.owner]
+          : issueAssignees.length > 0
+            ? issueAssignees
+            : [defaultOwner];
+    const ownerFields = buildOwnersFields(assignedOwners, assignedOwners.length > 1);
+    const assignedOwner = ownerFields.owner;
     const status = resolveStatusFromIssue(issue, meta?.status);
 
     if (existingIdx !== -1) {
@@ -579,7 +615,8 @@ export async function syncGitHubBidirectional(
       const remotePatch: Partial<Milestone> & { updatedAt?: string } = {
         title: issue.title,
         status,
-        owner: assignedOwner,
+        owner: ownerFields.owner,
+        owners: ownerFields.owners,
         startDate: meta?.startDate || existing.startDate,
         endDate: meta?.endDate || existing.endDate,
         briefing: parsedBriefing || existing.briefing || '',
@@ -635,8 +672,8 @@ export async function syncGitHubBidirectional(
 
       const mergedHash = computeMilestoneSyncHash(nextMilestone);
       if (pushLocalChanges && (localChanged || !existing.githubSyncedHash || mergedHash !== remoteHash)) {
-        const assigneeLogin = resolveGitHubAssigneeLogin(nextMilestone, repoAssignees, authUser?.login);
-        const pushRes = await pushMilestoneToGitHub(token, repo, nextMilestone, working, assigneeLogin);
+        const assigneeLogins = resolveGitHubAssigneeLogins(nextMilestone, repoAssignees, authUser?.login);
+        const pushRes = await pushMilestoneToGitHub(token, repo, nextMilestone, working, assigneeLogins);
         nextMilestone.githubIssueNumber = pushRes.issueNumber;
         nextMilestone.githubIssueUrl = pushRes.issueUrl;
         nextMilestone.githubUpdatedAt = pushRes.updatedAt || new Date().toISOString();
@@ -665,7 +702,8 @@ export async function syncGitHubBidirectional(
       const newMilestone: Milestone = {
         id: candidateId,
         title: issue.title,
-        owner: assignedOwner,
+        owner: ownerFields.owner,
+        ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
         status,
         startDate,
         endDate,
@@ -713,8 +751,8 @@ export async function syncGitHubBidirectional(
       const m = working[i];
       const needsPush = !m.githubIssueNumber || m.githubSyncedHash !== computeMilestoneSyncHash(m);
       if (!matchedIds.has(m.id) && needsPush) {
-        const assigneeLogin = resolveGitHubAssigneeLogin(m, repoAssignees, authUser?.login);
-        const pushRes = await pushMilestoneToGitHub(token, repo, m, working, assigneeLogin);
+        const assigneeLogins = resolveGitHubAssigneeLogins(m, repoAssignees, authUser?.login);
+        const pushRes = await pushMilestoneToGitHub(token, repo, m, working, assigneeLogins);
         const updated: Milestone = {
           ...m,
           githubIssueNumber: pushRes.issueNumber,
@@ -786,8 +824,23 @@ export async function previewGitHubSync(
       (issue.milestone?.due_on ? issue.milestone.due_on.slice(0, 10) : addDays(startDate, 10));
     if (startDate > endDate) startDate = addDays(endDate, -7);
 
-    const issueAssignee = issue.assignee?.login || issue.assignees?.[0]?.login;
-    const assignedOwner = meta?.owner || issueAssignee || existing?.owner || authUser?.login || defaultOwner;
+    const issueAssignees = normalizeOwnerList([
+      ...(issue.assignees || []).map(a => a.login),
+      ...(issue.assignee?.login ? [issue.assignee.login] : [])
+    ]);
+    const issueAssignee = issueAssignees[0];
+    const assignedOwners =
+      Array.isArray(meta?.owners) && meta.owners.length > 0
+        ? normalizeOwnerList(meta.owners)
+        : meta?.owner
+          ? [meta.owner]
+          : issueAssignees.length > 0
+            ? issueAssignees
+            : existing
+              ? getMilestoneOwners(existing)
+              : [authUser?.login || defaultOwner];
+    const ownerFields = buildOwnersFields(assignedOwners, assignedOwners.length > 1);
+    const assignedOwner = ownerFields.owner;
     const status = resolveStatusFromIssue(issue, meta?.status);
 
     if (existing) {
@@ -799,7 +852,8 @@ export async function previewGitHubSync(
       const remotePatch: Partial<Milestone> & { updatedAt?: string } = {
         title: issue.title,
         status,
-        owner: assignedOwner,
+        owner: ownerFields.owner,
+        owners: ownerFields.owners,
         startDate: meta?.startDate || existing.startDate,
         endDate: meta?.endDate || existing.endDate,
         briefing: parsedBriefing || existing.briefing || '',
@@ -875,7 +929,8 @@ export async function previewGitHubSync(
       const proposed: Milestone = {
         id: candidateId,
         title: issue.title,
-        owner: assignedOwner,
+        owner: ownerFields.owner,
+        ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
         status,
         startDate,
         endDate,
@@ -995,8 +1050,8 @@ export async function pushSelectedToGitHub(
   for (let i = 0; i < working.length; i++) {
     const m = working[i];
     if (!selectedSet.has(m.id)) continue;
-    const assigneeLogin = resolveGitHubAssigneeLogin(m, repoAssignees, authUser?.login);
-    const pushRes = await pushMilestoneToGitHub(token, repo, m, working, assigneeLogin);
+    const assigneeLogins = resolveGitHubAssigneeLogins(m, repoAssignees, authUser?.login);
+    const pushRes = await pushMilestoneToGitHub(token, repo, m, working, assigneeLogins);
     const updated: Milestone = {
       ...m,
       githubIssueNumber: pushRes.issueNumber,

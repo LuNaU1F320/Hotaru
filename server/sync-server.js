@@ -18,15 +18,18 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   addDays,
-  cleanRepo,
+  applyOwnersFields,
   assertValidPhase,
   assertValidStage,
+  buildOwnersFields,
+  cleanRepo,
   computeMilestoneSyncHash,
   createBaseSnapshot,
   fetchLinkedGitHubIssueOnServer,
   findCyclePath,
   GANTT_ORDER_STEP,
   generateProjectBriefingMarkdown,
+  getMilestoneOwners,
   parseGitHubIssueRef,
   planGanttMove,
   previewGitHubOnServer,
@@ -37,6 +40,7 @@ import {
   pushMilestoneToNotionOnServer,
   pushSelectedToGitHubOnServer,
   pushSelectedToNotionOnServer,
+  resolveOwnersPatch,
   sortByGanttOrder,
   syncGitHubOnServer
 } from './hotaru-core.mjs';
@@ -583,10 +587,17 @@ const backend = {
       }
     }
     const now = new Date().toISOString();
+    const fallbackOwner = loadIntegrationSecrets().currentUserName || '미지정';
+    const rawOwners =
+      Array.isArray(input.owners) && input.owners.length > 0
+        ? input.owners
+        : [input.owner || fallbackOwner];
+    const ownerFields = buildOwnersFields(rawOwners, Array.isArray(input.owners) && input.owners.length > 1);
     const created = {
       id,
       title: input.title.trim(),
-      owner: input.owner || loadIntegrationSecrets().currentUserName || '미지정',
+      owner: ownerFields.owner,
+      ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
       status: input.status || 'on_track',
       startDate: input.startDate,
       endDate: input.isDiamond ? input.startDate : input.endDate,
@@ -711,12 +722,15 @@ const backend = {
     const cleanPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
     const clearPhase = cleanPatch.phase === null;
     if (clearPhase) delete cleanPatch.phase;
-    cloned[idx] = {
+    const resolvedOwners = resolveOwnersPatch(cloned[idx], cleanPatch);
+    let nextMilestone = {
       ...cloned[idx],
       ...cleanPatch,
       updatedAt: new Date().toISOString()
     };
-    if (clearPhase) delete cloned[idx].phase;
+    if (clearPhase) delete nextMilestone.phase;
+    if (resolvedOwners) nextMilestone = applyOwnersFields(nextMilestone, resolvedOwners);
+    cloned[idx] = nextMilestone;
 
     let cascadeEffects = {};
     if (autoCascade && (cleanPatch.startDate || cleanPatch.endDate || cleanPatch.predecessors)) {
@@ -1237,7 +1251,7 @@ const server = http.createServer(async (req, res) => {
       const ownerParam = url.searchParams.get('owner');
       if (ownerParam) {
         const q = ownerParam.toLowerCase();
-        items = items.filter(m => (m.owner || '').toLowerCase().includes(q));
+        items = items.filter(m => getMilestoneOwners(m).some(o => o.toLowerCase().includes(q)));
       }
       return sendJson(res, 200, { milestones: items });
     }

@@ -159,6 +159,17 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     });
     expect(briefRes.content[0].text).toContain('2026-11-13');
 
+    const multiUpd: any = await stdioClient.callTool({
+      name: 'update_milestone',
+      arguments: { milestoneId: 'M2', owners: ['Dev', 'QA'] }
+    });
+    expect(multiUpd.isError).toBeFalsy();
+    const filteredBySecond: any = await stdioClient.callTool({
+      name: 'list_milestones',
+      arguments: { owner: 'QA' }
+    });
+    expect(filteredBySecond.content[0].text).toContain('M2');
+
     const cycleRes: any = await stdioClient.callTool({
       name: 'update_milestone',
       arguments: { milestoneId: 'M1', predecessors: ['M2'] }

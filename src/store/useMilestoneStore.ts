@@ -37,6 +37,12 @@ import {
 import { planBoardMove } from '../utils/milestoneStage';
 import { planGanttMove, sortByGanttOrder } from '../utils/ganttOrder';
 import {
+  applyOwnersFields,
+  buildOwnersFields,
+  renameOwnerInMilestone,
+  resolveOwnersPatch
+} from '../utils/milestoneOwners';
+import {
   pushMilestoneToGitHub,
   closeGitHubIssue,
   cleanGitHubRepo,
@@ -1730,8 +1736,11 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     if (!currentProject) return;
 
     const newMembers = currentProject.members.map(m => (m.name === oldName ? updated : m));
-    // also update milestones owned by oldName if name changed
-    const newMilestones = milestones.map(m => (m.owner === oldName ? { ...m, owner: updated.name } : m));
+    // also update milestones assigned to oldName if name changed
+    const newMilestones =
+      oldName === updated.name
+        ? milestones
+        : milestones.map(m => renameOwnerInMilestone(m, oldName, updated.name));
 
     get().updateProjectMeta({ members: newMembers, milestones: newMilestones });
   },
@@ -1902,7 +1911,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       preDates[m.id] = { startDate: m.startDate, endDate: m.endDate };
     });
 
-    const updated = { ...target, ...partial, updatedAt: new Date().toISOString() };
+    const resolvedOwners = resolveOwnersPatch(target, partial);
+    const normalizedPartial = resolvedOwners ? { ...partial, ...resolvedOwners } : partial;
+    const rawUpdated = { ...target, ...partial, updatedAt: new Date().toISOString() };
+    const updated = resolvedOwners ? applyOwnersFields(rawUpdated, resolvedOwners) : rawUpdated;
     const newMilestones = milestones.map(m => (m.id === id ? updated : m));
 
     let cascadeResult: Record<string, CascadeResult> = {};
@@ -1914,7 +1926,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       cascadeInfo: { ...get().cascadeInfo, ...cascadeResult }
     });
 
-    if (describeMilestoneChanges(target, partial).length > 0) queueDiscordUpdate(get, id, target);
+    if (describeMilestoneChanges(target, normalizedPartial).length > 0) queueDiscordUpdate(get, id, target);
 
     if (triggerCascade && Object.keys(cascadeResult).length > 0) {
       const affectedNames = Object.keys(cascadeResult)
@@ -2009,7 +2021,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
   addMilestone: (m: Milestone, predId?: string) => {
     const { milestones, simulationMode, currentProject, undoStack } = get();
-    const newMilestones = [...milestones, m];
+    const normalizedMilestone = Array.isArray(m.owners)
+      ? applyOwnersFields(m, buildOwnersFields(m.owners, m.owners.length > 1))
+      : m;
+    const newMilestones = [...milestones, normalizedMilestone];
 
     const preDates: Record<string, { startDate: string; endDate: string }> = {};
     milestones.forEach(item => {
@@ -2051,7 +2066,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       } else {
         set(nextState);
       }
-      notifyDiscord(get, { event: 'create', milestoneId: m.id });
+      notifyDiscord(get, { event: 'create', milestoneId: normalizedMilestone.id });
     }
   },
 

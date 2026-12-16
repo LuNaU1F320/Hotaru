@@ -31,6 +31,7 @@ export interface MilestoneBaseSnapshot {
   endDate: string;
   status: MilestoneStatus;
   owner: string;
+  owners?: string[];
   briefing: string;
   subtasksHash: string;
 }
@@ -81,7 +82,10 @@ export interface LinkedGitHubIssue {
 export interface Milestone {
   id: string;
   title: string;
+  /** Primary / legacy single assignee name. Kept in sync with `owners[0]` for backward compatibility. */
   owner: string;
+  /** Multi-assignee list when assigned to multiple people (or edited via multi-owner picker). */
+  owners?: string[];
   status: MilestoneStatus;
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD

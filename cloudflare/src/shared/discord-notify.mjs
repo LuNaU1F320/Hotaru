@@ -68,7 +68,13 @@ export function buildDiscordPayload(event, milestone, context = {}) {
   const projectName = sanitizeText(context.projectName || 'Hotaru', 80);
   const actor = sanitizeText(context.actor || '', 60);
   const fields = [];
-  if (milestone.owner) fields.push({ name: '담당자', value: sanitizeText(milestone.owner, 100), inline: true });
+  const owners = Array.isArray(milestone.owners) && milestone.owners.length > 0
+    ? milestone.owners.map(o => String(o || '').trim()).filter(Boolean)
+    : milestone.owner
+    ? [String(milestone.owner).trim()]
+    : [];
+  const ownerSummary = owners.filter((o, i) => owners.indexOf(o) === i).join(', ');
+  if (ownerSummary) fields.push({ name: '담당자', value: sanitizeText(ownerSummary, 100), inline: true });
   if (milestone.startDate && milestone.endDate) {
     fields.push({
       name: '기간',
