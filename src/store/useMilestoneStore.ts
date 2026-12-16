@@ -20,8 +20,17 @@ import {
   ProjectProfileOverride,
   ProjectSyncLink,
   ServerBookmark,
-  MilestoneStage
+  MilestoneStage,
+  TimelineDivider,
+  DividerPreset
 } from '../types/milestone';
+import {
+  createDividerId,
+  getDividerPresetMeta,
+  normalizeDividerColor,
+  sanitizeDividers,
+  sortDividers
+} from '../utils/timelineDivider';
 import {
   findProjectIdByGanttPath,
   getAllProjectGanttPaths,
@@ -215,6 +224,11 @@ interface MilestoneStoreState {
   addTeamMember: (member: TeamMember) => void;
   updateTeamMember: (oldName: string, updated: TeamMember) => void;
   deleteTeamMember: (name: string) => void;
+
+  // Timeline Vertical Dividers
+  addDivider: (input: { label?: string; date: string; color?: string; preset?: DividerPreset; id?: string }) => TimelineDivider | null;
+  updateDivider: (id: string, patch: Partial<Omit<TimelineDivider, 'id'>>) => void;
+  deleteDivider: (id: string) => void;
 
   // Workspace Actions
   openDrawer: (id: string) => void;
@@ -573,6 +587,7 @@ const PROJECT_META_KEYS = [
   'name',
   'description',
   'targetLaunchDate',
+  'dividers',
   'members',
   'createdAt',
   'sharePlanDocBodyByDefault'
@@ -583,10 +598,19 @@ function projectMetaEntries(project: ProjectData): Record<(typeof PROJECT_META_K
     name: project.name,
     description: project.description,
     targetLaunchDate: project.targetLaunchDate,
+    dividers: JSON.stringify(project.dividers || []),
     members: JSON.stringify(project.members),
     createdAt: project.createdAt,
     sharePlanDocBodyByDefault: project.settings?.sharePlanDocBodyByDefault ? 'true' : 'false'
   };
+}
+
+function computeProjectBounds(
+  milestones: Milestone[],
+  project?: Pick<ProjectData, 'targetLaunchDate' | 'dividers'> | null
+) {
+  const dividerDates = (project?.dividers || []).map(d => d.date);
+  return calculateTimelineRange(milestones, project?.targetLaunchDate, 60, dividerDates);
 }
 
 /** Shares the project's name, dates and members through the room. Only changed values are written. */
@@ -619,6 +643,12 @@ function readRemoteProjectMeta(baseSettings?: ProjectSettings): Partial<ProjectD
       sharePlanDocBodyByDefault: sharePlanDocBody === 'true'
     };
   }
+  try {
+    const rawDividers = yMetaMap.get('dividers');
+    if (typeof rawDividers === 'string') {
+      meta.dividers = sanitizeDividers(JSON.parse(rawDividers));
+    }
+  } catch {}
   try {
     const members = JSON.parse(yMetaMap.get('members') || '[]');
     if (Array.isArray(members)) {
@@ -679,7 +709,7 @@ function applyProjectToWorkspace(
     }
   }
 
-  const bounds = calculateTimelineRange(linked.milestones, linked.targetLaunchDate);
+  const bounds = computeProjectBounds(linked.milestones, linked);
   const hasLinkedFile = Boolean(getProjectGanttPath(linked.id));
 
   set({
@@ -717,7 +747,7 @@ function commitMilestones(
   extra: Partial<MilestoneStoreState> = {}
 ): void {
   const { milestones, simulationMode, currentProject, undoStack } = get();
-  const bounds = calculateTimelineRange(newMilestones, currentProject?.targetLaunchDate);
+  const bounds = computeProjectBounds(newMilestones, currentProject);
 
   if (simulationMode) {
     set({
@@ -776,7 +806,7 @@ function syncMilestonesFromIntegration(
     );
     const boundsExtra = updateBounds
       ? (() => {
-          const bounds = calculateTimelineRange(nextMilestones, currentProject.targetLaunchDate);
+          const bounds = computeProjectBounds(nextMilestones, currentProject);
           return { timelineStartStr: bounds.startDate, totalDays: bounds.totalDays };
         })()
       : {};
@@ -998,7 +1028,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         if (rawArr.length > 0) {
           const arr = sortByGanttOrder(rawArr);
 
-          const bounds = calculateTimelineRange(arr, currentProject.targetLaunchDate);
+          const bounds = computeProjectBounds(arr, currentProject);
           if (localYjsDepth === 0 && !isApplyingGanttFile && !simulationMode) {
             const updatedCp = { ...currentProject, milestones: arr, updatedAt: getTodayStr() };
             persistProjectState(get, set, updatedCp, {
@@ -1019,11 +1049,16 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       // Project name, dates and members sent by teammates through the room.
       const handleMetaChanged = (_event: unknown, transaction: { local: boolean }) => {
         if (transaction.local) return;
-        const { currentProject } = get();
+        const { currentProject, milestones } = get();
         if (!currentProject) return;
         const remote = readRemoteProjectMeta(currentProject.settings);
         if (!remote || !remoteMetaDiffers(currentProject, remote)) return;
-        persistProjectState(get, set, { ...currentProject, ...remote, updatedAt: getTodayStr() });
+        const nextProject = { ...currentProject, ...remote, updatedAt: getTodayStr() };
+        const bounds = computeProjectBounds(milestones, nextProject);
+        persistProjectState(get, set, nextProject, {
+          timelineStartStr: bounds.startDate,
+          totalDays: bounds.totalDays
+        });
       };
 
       // Each project room has its own doc, so observers are attached again whenever the doc is replaced.
@@ -1406,7 +1441,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       });
     }
 
-    const bounds = calculateTimelineRange(nextMilestones, updated.targetLaunchDate);
+    const bounds = computeProjectBounds(nextMilestones, updated);
 
     persistProjectState(get, set, updated, {
       milestones: nextMilestones,
@@ -1753,6 +1788,71 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     get().updateProjectMeta({ members: newMembers });
   },
 
+  addDivider: (input) => {
+    const { currentProject } = get();
+    if (!currentProject) return null;
+    const date = (input.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+
+    const presetMeta = getDividerPresetMeta(input.preset);
+    const label = ((input.label || '').trim() || presetMeta?.label || '').slice(0, 60);
+    if (!label) return null;
+
+    const existing = currentProject.dividers || [];
+    const requestedId = typeof input.id === 'string' ? input.id.trim().slice(0, 60) : '';
+    const id = requestedId && !existing.some(d => d.id === requestedId)
+      ? requestedId
+      : createDividerId(existing, presetMeta?.id);
+    const color = normalizeDividerColor(input.color, presetMeta?.color ?? '#4f46e5');
+
+    const created: TimelineDivider = {
+      id,
+      label,
+      date,
+      color,
+      ...(presetMeta ? { preset: presetMeta.id } : {})
+    };
+    const nextDividers = sortDividers([...existing, created]);
+    get().updateProjectMeta({ dividers: nextDividers });
+    return created;
+  },
+
+  updateDivider: (id, patch) => {
+    const { currentProject } = get();
+    if (!currentProject) return;
+    const existing = currentProject.dividers || [];
+    const target = existing.find(d => d.id === id);
+    if (!target) return;
+
+    const nextDate = patch.date !== undefined ? patch.date.trim() : target.date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+
+    const nextLabel = patch.label !== undefined ? patch.label.trim().slice(0, 60) : target.label;
+    if (!nextLabel) return;
+
+    const nextColor = patch.color !== undefined ? normalizeDividerColor(patch.color, target.color) : target.color;
+    const nextPreset = patch.preset !== undefined ? getDividerPresetMeta(patch.preset)?.id : target.preset;
+
+    const updated: TimelineDivider = {
+      id: target.id,
+      label: nextLabel,
+      date: nextDate,
+      color: nextColor,
+      ...(nextPreset ? { preset: nextPreset } : {})
+    };
+    const nextDividers = sortDividers(existing.map(d => (d.id === id ? updated : d)));
+    get().updateProjectMeta({ dividers: nextDividers });
+  },
+
+  deleteDivider: (id: string) => {
+    const { currentProject } = get();
+    if (!currentProject) return;
+    const existing = currentProject.dividers || [];
+    const nextDividers = existing.filter(d => d.id !== id);
+    if (nextDividers.length === existing.length) return;
+    get().updateProjectMeta({ dividers: nextDividers });
+  },
+
   openDrawer: (id: string) => {
     setActiveEditingMilestone(id);
     set({ selectedId: id });
@@ -1845,7 +1945,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       writeYMilestones(prevMilestones, 'replace');
     });
 
-    const bounds = calculateTimelineRange(prevMilestones, currentProject?.targetLaunchDate);
+    const bounds = computeProjectBounds(prevMilestones, currentProject);
     const nextState: Partial<MilestoneStoreState> = {
       milestones: prevMilestones,
       undoStack: newUndo,
@@ -1879,7 +1979,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       writeYMilestones(nextMilestones, 'replace');
     });
 
-    const bounds = calculateTimelineRange(nextMilestones, currentProject?.targetLaunchDate);
+    const bounds = computeProjectBounds(nextMilestones, currentProject);
     const nextState: Partial<MilestoneStoreState> = {
       milestones: nextMilestones,
       undoStack: newUndo,
@@ -2035,7 +2135,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       propagateCascade(newMilestones, [predId], preDates);
     }
 
-    const bounds = calculateTimelineRange(newMilestones, currentProject?.targetLaunchDate);
+    const bounds = computeProjectBounds(newMilestones, currentProject);
 
     if (simulationMode) {
       set({
@@ -2092,7 +2192,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         predecessors: m.predecessors.filter(pId => pId !== id)
       }));
 
-    const bounds = calculateTimelineRange(filtered, currentProject?.targetLaunchDate);
+    const bounds = computeProjectBounds(filtered, currentProject);
 
     if (simulationMode) {
       set({
@@ -2145,7 +2245,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
   applyDragPreview: (milestones: Milestone[], cascadeInfo: Record<string, CascadeResult>) => {
     const { currentProject } = get();
-    const bounds = calculateTimelineRange(milestones, currentProject?.targetLaunchDate);
+    const bounds = computeProjectBounds(milestones, currentProject);
     set({
       milestones,
       cascadeInfo,

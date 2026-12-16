@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Flag } from 'lucide-react';
 import { useMilestoneStore, DAY_WIDTH_MIN, DAY_WIDTH_MAX } from '../../store/useMilestoneStore';
 import {
   getTodayStr,
@@ -10,6 +11,7 @@ import {
 } from '../../engine/dateUtils';
 import { FilterControls } from '../common/FilterControls';
 import { ViewSwitcher } from '../common/ViewSwitcher';
+import { DividerManagerModal } from './DividerManagerModal';
 
 /** Fallback width of the sticky milestone list when it cannot be measured (sm breakpoint). */
 const LEFT_COLUMN_PX = 310;
@@ -22,9 +24,12 @@ export const TimelineHeader: React.FC = () => {
     stepDayWidth,
     setDayWidth,
     milestones,
+    currentProject,
     cascadeInfo,
     clearCascade
   } = useMilestoneStore();
+  const [isDividerModalOpen, setIsDividerModalOpen] = useState(false);
+  const dividerCount = currentProject?.dividers?.length ?? 0;
 
   const cascadedCount = Object.keys(cascadeInfo).length;
   /** Picks the day width so every milestone fits in the visible area right of the left column. */
@@ -123,6 +128,21 @@ export const TimelineHeader: React.FC = () => {
 
           <FilterControls />
 
+          <button
+            type="button"
+            onClick={() => setIsDividerModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50/50 transition-colors"
+            title="중간 태스크 날짜 구분선 관리"
+          >
+            <Flag className="w-3.5 h-3.5 text-indigo-600" />
+            <span>구분선</span>
+            {dividerCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">
+                {dividerCount}
+              </span>
+            )}
+          </button>
+
           <div className="hidden xl:flex items-center gap-3 text-[11px] text-slate-500">
             <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" />정상</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-amber-500" />주의</span>
@@ -140,6 +160,10 @@ export const TimelineHeader: React.FC = () => {
           </button>
         )}
       </div>
+      <DividerManagerModal
+        isOpen={isDividerModalOpen}
+        onClose={() => setIsDividerModalOpen(false)}
+      />
     </div>
   );
 };

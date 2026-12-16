@@ -1,6 +1,7 @@
 import { RoomDO } from './room.js';
 import { RegistryDO } from './registry.js';
 import { renderAdminResponse } from './admin.js';
+import { renderIconResponse, renderManifestResponse, renderMobileAppResponse } from './mobile.js';
 
 export { RoomDO, RegistryDO };
 
@@ -68,8 +69,19 @@ export default {
     }
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(request, env) });
 
-    if ((url.pathname === '/admin' || url.pathname === '/admin/') && request.method === 'GET') {
-      return renderAdminResponse();
+    if (request.method === 'GET' && request.headers.get('Upgrade') !== 'websocket') {
+      if (url.pathname === '/' || url.pathname === '/app' || url.pathname === '/app/') {
+        return renderMobileAppResponse();
+      }
+      if (url.pathname === '/manifest.webmanifest') {
+        return renderManifestResponse();
+      }
+      if (url.pathname === '/icon.svg') {
+        return renderIconResponse();
+      }
+      if (url.pathname === '/admin' || url.pathname === '/admin/') {
+        return renderAdminResponse();
+      }
     }
 
     if (url.pathname === '/api/health') {
@@ -130,6 +142,8 @@ export default {
       url.pathname.startsWith('/api/integrations/') ||
       url.pathname.startsWith('/api/sync/') ||
       url.pathname === '/api/briefing' ||
+      url.pathname === '/api/dividers' ||
+      url.pathname.startsWith('/api/dividers/') ||
       url.pathname === '/api/plan-doc-snapshot' ||
       url.pathname === '/api/milestones' ||
       url.pathname.startsWith('/api/milestones/') ||

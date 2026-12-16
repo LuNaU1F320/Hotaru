@@ -1,13 +1,23 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
-import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage, formatMilestoneOwners, getMilestoneOwners } from './shared/hotaru-core.mjs';
+import {
+  DIVIDER_PRESET_IDS,
+  MILESTONE_PHASES,
+  MILESTONE_STAGES,
+  deriveStage,
+  diffDays,
+  formatMilestoneOwners,
+  getMilestoneOwners,
+  getTodayStr
+} from './shared/hotaru-core.mjs';
 import { buildPlanDocFromInlineBody } from './shared/plan-doc-pure.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
 const PHASE_LABELS = { prototype: '프로토타입', alpha: '알파', beta: '베타', release: '릴리즈' };
 const stageSchema = z.enum(MILESTONE_STAGES);
 const phaseSchema = z.enum(MILESTONE_PHASES);
+const dividerPresetSchema = z.enum(DIVIDER_PRESET_IDS);
 
 function okResult(text, structured) {
   return {
@@ -62,6 +72,17 @@ function registerWorkerMcpTools(server, backend, listProjects) {
     async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(await backend.listMilestones(), null, 2) }] })
   );
 
+  server.registerResource(
+    'all-dividers',
+    'hotaru://dividers/all',
+    {
+      title: 'All Timeline Dividers',
+      description: '프로젝트의 중간 태스크 날짜 구분선 JSON 데이터',
+      mimeType: 'application/json'
+    },
+    async uri => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(await backend.listDividers(), null, 2) }] })
+  );
+
   server.registerTool(
     'get_project_briefing',
     {
@@ -89,7 +110,8 @@ function registerWorkerMcpTools(server, backend, listProjects) {
         }
         if (format === 'json') {
           const milestones = await backend.listMilestones();
-          return okResult(`전체 마일스톤 ${milestones.length}건`, milestones);
+          const dividers = typeof backend.listDividers === 'function' ? await backend.listDividers() : [];
+          return okResult(`전체 마일스톤 ${milestones.length}건, 구분선 ${dividers.length}건`, { milestones, dividers });
         }
         return okResult(await backend.getBriefingMarkdown());
       } catch (err) {
@@ -124,6 +146,67 @@ function registerWorkerMcpTools(server, backend, listProjects) {
         return okResult(`조회된 마일스톤: ${items.length}건`, items);
       } catch (err) {
         return errResult(`목록 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'list_dividers',
+    {
+      title: 'List Timeline Dividers',
+      description: '타임라인에 등록된 중간 태스크 날짜 구분선 목록을 날짜순으로 조회합니다.',
+      inputSchema: {}
+    },
+    async () => {
+      try {
+        const dividers = typeof backend.listDividers === 'function' ? await backend.listDividers() : [];
+        const today = getTodayStr();
+        const enriched = dividers.map(d => {
+          const remain = diffDays(today, d.date);
+          return {
+            ...d,
+            daysRemaining: remain,
+            dDay: remain === 0 ? 'D-Day' : remain > 0 ? `D-${remain}` : `D+${Math.abs(remain)}`
+          };
+        });
+        return okResult(`등록된 중간 태스크 구분선 ${enriched.length}건`, enriched);
+      } catch (err) {
+        return errResult(`구분선 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'manage_dividers',
+    {
+      title: 'Manage Timeline Dividers',
+      description: '타임라인의 중간 태스크 날짜 구분선을 추가·수정·삭제합니다.',
+      inputSchema: {
+        action: z.enum(['add', 'update', 'delete']),
+        dividerId: z.string().optional(),
+        label: z.string().optional(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+        preset: dividerPresetSchema.optional()
+      }
+    },
+    async ({ action, dividerId, label, date, color, preset }) => {
+      try {
+        if (action === 'add') {
+          if (!date) return errResult('구분선 추가(add)에는 date(YYYY-MM-DD)가 필요합니다.');
+          const res = await backend.createDivider({ id: dividerId, label, date, color, preset });
+          return okResult(`구분선 '${res.divider.label}' (${res.divider.date}) 추가 완료`, res);
+        }
+        if (action === 'update') {
+          if (!dividerId) return errResult('구분선 수정(update)에는 dividerId가 필요합니다.');
+          const res = await backend.updateDivider(dividerId, { label, date, color, preset });
+          return okResult(`구분선 '${res.divider.label}' (${res.divider.date}) 수정 완료`, res);
+        }
+        if (!dividerId) return errResult('구분선 삭제(delete)에는 dividerId가 필요합니다.');
+        const res = await backend.deleteDivider(dividerId);
+        return okResult(`구분선 '${dividerId}' 삭제 완료`, res);
+      } catch (err) {
+        return errResult(`구분선 ${action} 실패: ${err.message}`);
       }
     }
   );

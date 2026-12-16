@@ -1,4 +1,5 @@
 import { extractProjectIntegrations } from '../utils/projectIntegrations';
+import { sanitizeDividers } from '../utils/timelineDivider';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getTodayStr } from '../engine/dateUtils';
 import { Milestone, ProjectData } from '../types/milestone';
@@ -102,6 +103,7 @@ export function parseGanttFileContent(jsonText: string): ProjectData | null {
       name: parsed.name.trim(),
       description: typeof parsed.description === 'string' ? parsed.description : '',
       targetLaunchDate: typeof parsed.targetLaunchDate === 'string' ? parsed.targetLaunchDate : today,
+      ...(Array.isArray(parsed.dividers) ? { dividers: sanitizeDividers(parsed.dividers) } : {}),
       members: Array.isArray(parsed.members) ? parsed.members : [],
       milestones: parsed.milestones,
       settings: {

@@ -73,7 +73,8 @@ export interface TimelineRange {
 export function calculateTimelineRange(
   milestoneDates: { startDate: string; endDate: string }[],
   targetDate?: string,
-  minSpanDays = 60
+  minSpanDays = 60,
+  extraDates?: string[]
 ): TimelineRange {
   const today = getTodayStr();
   let minDate = today;
@@ -86,6 +87,14 @@ export function calculateTimelineRange(
 
   if (targetDate && targetDate > maxDate) {
     maxDate = targetDate;
+  }
+
+  if (Array.isArray(extraDates)) {
+    extraDates.forEach(d => {
+      if (!d) return;
+      if (d < minDate) minDate = d;
+      if (d > maxDate) maxDate = d;
+    });
   }
 
   // Prepend 7 days before minDate for breathing room

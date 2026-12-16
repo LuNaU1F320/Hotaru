@@ -1,11 +1,21 @@
 import { z } from 'zod';
-import { MILESTONE_PHASES, MILESTONE_STAGES, deriveStage, formatMilestoneOwners, getMilestoneOwners } from '../server/hotaru-core.mjs';
+import {
+  DIVIDER_PRESET_IDS,
+  MILESTONE_PHASES,
+  MILESTONE_STAGES,
+  deriveStage,
+  diffDays,
+  formatMilestoneOwners,
+  getMilestoneOwners,
+  getTodayStr
+} from '../server/hotaru-core.mjs';
 import { buildPlanDocLinkFromFile, buildPlanDocSnapshot } from './plan-doc.mjs';
 
 const STAGE_LABELS = { todo: '할 일', in_progress: '진행 중', review: '검토', done: '완료' };
 const PHASE_LABELS = { prototype: '프로토타입', alpha: '알파', beta: '베타', release: '릴리즈' };
 const stageSchema = z.enum(MILESTONE_STAGES);
 const phaseSchema = z.enum(MILESTONE_PHASES);
+const dividerPresetSchema = z.enum(DIVIDER_PRESET_IDS);
 const roomSchema = z.string().optional().describe('대상 프로젝트 방 이름 (예: "hotaru-p-xxx"). list_projects로 확인 가능, 생략 시 기본 방 사용');
 
 function okResult(text, structured) {
@@ -103,6 +113,23 @@ export function registerHotaruMcpTools(server, backend) {
     }
   );
 
+  // Resource 3: Timeline Dividers
+  server.registerResource(
+    'all-dividers',
+    'hotaru://dividers/all',
+    {
+      title: 'All Timeline Dividers',
+      description: '프로젝트의 중간 태스크 날짜 구분선(프로토타입/알파/베타/릴리즈 및 커스텀) JSON 데이터',
+      mimeType: 'application/json'
+    },
+    async (uri) => {
+      const dividers = typeof backend.listDividers === 'function' ? await backend.listDividers() : [];
+      return {
+        contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(dividers, null, 2) }]
+      };
+    }
+  );
+
   // 1. get_project_briefing
   server.registerTool(
     'get_project_briefing',
@@ -148,8 +175,9 @@ export function registerHotaruMcpTools(server, backend) {
 
           if (format === 'json') {
             const milestones = await backend.listMilestones();
+            const dividers = typeof backend.listDividers === 'function' ? await backend.listDividers() : [];
             const hint = milestones.length === 0 ? await buildEmptyRoomHint(room) : '';
-            return okResult(JSON.stringify({ count: milestones.length, milestones }, null, 2) + hint);
+            return okResult(JSON.stringify({ count: milestones.length, milestones, dividers }, null, 2) + hint);
           }
           const milestones = await backend.listMilestones();
           const markdown = await backend.getBriefingMarkdown();
@@ -208,6 +236,76 @@ export function registerHotaruMcpTools(server, backend) {
         });
       } catch (err) {
         return errResult(`마일스톤 목록 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 2-1. list_dividers
+  server.registerTool(
+    'list_dividers',
+    {
+      title: 'List Timeline Dividers',
+      description: '타임라인에 등록된 중간 태스크 날짜 구분선(프로토타입/알파/베타/릴리즈 및 사용자 작성 구분선)을 날짜순으로 조회합니다.',
+      inputSchema: {
+        room: roomSchema
+      }
+    },
+    async ({ room }) => {
+      try {
+        return await runInRoom(room, async () => {
+          const dividers = typeof backend.listDividers === 'function' ? await backend.listDividers() : [];
+          const today = getTodayStr();
+          const enriched = dividers.map(d => {
+            const remain = diffDays(today, d.date);
+            return {
+              ...d,
+              daysRemaining: remain,
+              dDay: remain === 0 ? 'D-Day' : remain > 0 ? `D-${remain}` : `D+${Math.abs(remain)}`
+            };
+          });
+          return okResult(`등록된 중간 태스크 구분선 ${enriched.length}개`, enriched);
+        });
+      } catch (err) {
+        return errResult(`구분선 목록 조회 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 2-2. manage_dividers
+  server.registerTool(
+    'manage_dividers',
+    {
+      title: 'Manage Timeline Dividers',
+      description: '타임라인의 중간 태스크 날짜 구분선을 추가(add), 수정(update), 삭제(delete)합니다. preset(prototype/alpha/beta/release)으로 기본 구분선을 빠르게 추가하거나 label을 직접 지정할 수 있습니다.',
+      inputSchema: {
+        action: z.enum(['add', 'update', 'delete']).describe('수행할 작업'),
+        dividerId: z.string().optional().describe('update/delete 시 대상 구분선 ID (add 시 생략하면 자동 생성)'),
+        label: z.string().optional().describe('구분선 이름 (add 시 preset 미지정이면 필수)'),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('구분선 날짜 (YYYY-MM-DD, add 시 필수)'),
+        color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().describe('구분선 색상 (#RRGGBB)'),
+        preset: dividerPresetSchema.optional().describe('기본 프리셋 (prototype/alpha/beta/release)'),
+        room: roomSchema
+      }
+    },
+    async ({ room, action, dividerId, label, date, color, preset }) => {
+      try {
+        return await runInRoom(room, async () => {
+          if (action === 'add') {
+            if (!date) return errResult('구분선 추가(add)에는 date(YYYY-MM-DD)가 필요합니다.');
+            const res = await backend.createDivider({ id: dividerId, label, date, color, preset });
+            return okResult(`구분선 '${res.divider.label}' (${res.divider.date}) 추가 완료.`, res);
+          }
+          if (action === 'update') {
+            if (!dividerId) return errResult('구분선 수정(update)에는 dividerId가 필요합니다.');
+            const res = await backend.updateDivider(dividerId, { label, date, color, preset });
+            return okResult(`구분선 '${res.divider.label}' (${res.divider.date}) 수정 완료.`, res);
+          }
+          if (!dividerId) return errResult('구분선 삭제(delete)에는 dividerId가 필요합니다.');
+          const res = await backend.deleteDivider(dividerId);
+          return okResult(`구분선 '${dividerId}' 삭제 완료.`, res);
+        });
+      } catch (err) {
+        return errResult(`구분선 ${action} 실패: ${err.message}`);
       }
     }
   );

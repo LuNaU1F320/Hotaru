@@ -64,8 +64,24 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(15);
-    expect(tools.tools.map((t) => t.name)).toEqual(expect.arrayContaining(['list_projects', 'send_discord_notification', 'set_task_notification']));
+    expect(tools.tools).toHaveLength(17);
+    expect(tools.tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['list_projects', 'list_dividers', 'manage_dividers', 'send_discord_notification', 'set_task_notification'])
+    );
+
+    // Verify timeline divider CRUD over Stdio MCP
+    const divAdd: any = await stdioClient.callTool({
+      name: 'manage_dividers',
+      arguments: { action: 'add', preset: 'prototype', date: '2026-11-10' }
+    });
+    expect(divAdd.isError).toBeFalsy();
+    const divList: any = await stdioClient.callTool({ name: 'list_dividers', arguments: {} });
+    expect(divList.content[0].text).toContain('프로토타입');
+    expect(divList.content[0].text).toContain('2026-11-10');
+    await stdioClient.callTool({
+      name: 'manage_dividers',
+      arguments: { action: 'delete', dividerId: 'div-prototype' }
+    });
 
     const projectsRes: any = await stdioClient.callTool({ name: 'list_projects', arguments: {} });
     expect(projectsRes.isError).toBeFalsy();
@@ -295,7 +311,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(15);
+    expect(httpTools.tools).toHaveLength(17);
 
     const reorderFull: any = await httpClient.callTool({
       name: 'reorder_milestones',

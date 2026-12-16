@@ -205,6 +205,147 @@ export function assertValidPhase(phase) {
   }
 }
 
+// --- Timeline vertical date dividers (prototype / alpha / beta / release + custom) ---
+export const DIVIDER_PRESETS = [
+  { id: 'prototype', label: '프로토타입', color: '#9333ea' },
+  { id: 'alpha', label: '알파', color: '#0284c7' },
+  { id: 'beta', label: '베타', color: '#d97706' },
+  { id: 'release', label: '릴리즈', color: '#059669' }
+];
+export const DIVIDER_PRESET_IDS = DIVIDER_PRESETS.map(p => p.id);
+const DIVIDER_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DIVIDER_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const MAX_TIMELINE_DIVIDERS = 100;
+
+export function sortDividers(list) {
+  return [...(list || [])].sort(
+    (a, b) =>
+      String(a.date).localeCompare(String(b.date)) ||
+      String(a.label).localeCompare(String(b.label), 'ko') ||
+      String(a.id).localeCompare(String(b.id))
+  );
+}
+
+export function normalizeDividers(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const item of raw) {
+    if (result.length >= MAX_TIMELINE_DIVIDERS) break;
+    if (!item || typeof item !== 'object') continue;
+    const date = typeof item.date === 'string' ? item.date.trim() : '';
+    if (!DIVIDER_DATE_RE.test(date)) continue;
+    const presetMeta = DIVIDER_PRESETS.find(p => p.id === item.preset);
+    const rawLabel = typeof item.label === 'string' ? item.label.trim() : '';
+    const label = (rawLabel || presetMeta?.label || '').slice(0, 60);
+    if (!label) continue;
+    const rawId = typeof item.id === 'string' ? item.id.trim().slice(0, 60) : '';
+    let id = rawId || `div-${result.length + 1}`;
+    while (seen.has(id)) id = `${id}-${result.length + 1}`;
+    seen.add(id);
+    const color =
+      typeof item.color === 'string' && DIVIDER_COLOR_RE.test(item.color.trim())
+        ? item.color.trim().toLowerCase()
+        : presetMeta?.color || '#4f46e5';
+    result.push({
+      id,
+      label,
+      date,
+      color,
+      ...(presetMeta ? { preset: presetMeta.id } : {})
+    });
+  }
+  return sortDividers(result);
+}
+
+export function createDividerEntry(existingList, input = {}) {
+  const existing = normalizeDividers(existingList);
+  if (existing.length >= MAX_TIMELINE_DIVIDERS) {
+    throw new Error(`구분선은 최대 ${MAX_TIMELINE_DIVIDERS}개까지 추가할 수 있습니다.`);
+  }
+  const date = typeof input.date === 'string' ? input.date.trim() : '';
+  if (!DIVIDER_DATE_RE.test(date)) {
+    throw new Error('날짜(date)는 YYYY-MM-DD 형식이어야 합니다.');
+  }
+  if (input.preset !== undefined && !DIVIDER_PRESET_IDS.includes(input.preset)) {
+    throw new Error(`preset '${input.preset}'는 유효하지 않습니다. 허용값: ${DIVIDER_PRESET_IDS.join(', ')}`);
+  }
+  const presetMeta = DIVIDER_PRESETS.find(p => p.id === input.preset);
+  const label = ((typeof input.label === 'string' ? input.label.trim() : '') || presetMeta?.label || '').slice(0, 60);
+  if (!label) {
+    throw new Error('구분선 이름(label) 또는 프리셋(preset)을 지정해야 합니다.');
+  }
+  const used = new Set(existing.map(d => d.id));
+  const requestedId = typeof input.id === 'string' ? input.id.trim().slice(0, 60) : '';
+  let id = requestedId && !used.has(requestedId) ? requestedId : '';
+  if (!id) {
+    const base = presetMeta ? `div-${presetMeta.id}` : `div-${Date.now().toString(36)}`;
+    id = base;
+    let seq = 2;
+    while (used.has(id)) {
+      id = `${base}-${seq++}`;
+    }
+  }
+  const color =
+    typeof input.color === 'string' && DIVIDER_COLOR_RE.test(input.color.trim())
+      ? input.color.trim().toLowerCase()
+      : presetMeta?.color || '#4f46e5';
+
+  const divider = {
+    id,
+    label,
+    date,
+    color,
+    ...(presetMeta ? { preset: presetMeta.id } : {})
+  };
+  return { divider, dividers: sortDividers([...existing, divider]) };
+}
+
+export function updateDividerEntry(existingList, id, patch = {}) {
+  const existing = normalizeDividers(existingList);
+  const target = existing.find(d => d.id === id);
+  if (!target) {
+    throw new Error(`구분선 '${id}'를 찾을 수 없습니다.`);
+  }
+  const nextDate = patch.date !== undefined ? String(patch.date).trim() : target.date;
+  if (!DIVIDER_DATE_RE.test(nextDate)) {
+    throw new Error('날짜(date)는 YYYY-MM-DD 형식이어야 합니다.');
+  }
+  const nextLabel = patch.label !== undefined ? String(patch.label).trim().slice(0, 60) : target.label;
+  if (!nextLabel) {
+    throw new Error('구분선 이름(label)은 비워둘 수 없습니다.');
+  }
+  const nextColor =
+    patch.color !== undefined && DIVIDER_COLOR_RE.test(String(patch.color).trim())
+      ? String(patch.color).trim().toLowerCase()
+      : target.color;
+  const nextPreset =
+    patch.preset !== undefined
+      ? (DIVIDER_PRESET_IDS.includes(patch.preset) ? patch.preset : undefined)
+      : target.preset;
+
+  const divider = {
+    id: target.id,
+    label: nextLabel,
+    date: nextDate,
+    color: nextColor,
+    ...(nextPreset ? { preset: nextPreset } : {})
+  };
+  return {
+    divider,
+    dividers: sortDividers(existing.map(d => (d.id === id ? divider : d)))
+  };
+}
+
+export function deleteDividerEntry(existingList, id) {
+  const existing = normalizeDividers(existingList);
+  const next = existing.filter(d => d.id !== id);
+  if (next.length === existing.length) {
+    throw new Error(`구분선 '${id}'를 찾을 수 없습니다.`);
+  }
+  return { deletedId: id, dividers: next };
+}
+
 // --- Gantt row ordering ---
 export const GANTT_ORDER_STEP = 1000;
 const MIN_ORDER_GAP = 1e-6;
@@ -429,7 +570,7 @@ export function formatGitHubIssueBody(m, allMilestones = [], resolvedAssignee) {
   return parts.join('\n\n');
 }
 
-export function generateProjectBriefingMarkdown(projectName, milestones, targetLaunchDate) {
+export function generateProjectBriefingMarkdown(projectName, milestones, targetLaunchDate, dividers = []) {
   const today = getTodayStr();
   const total = milestones.length;
   let totalSub = 0;
@@ -477,6 +618,21 @@ export function generateProjectBriefingMarkdown(projectName, milestones, targetL
       : []),
     ''
   ];
+
+  const normalizedDividers = normalizeDividers(dividers);
+  if (normalizedDividers.length > 0) {
+    lines.push('## 🚩 중간 태스크 구분선');
+    for (const d of normalizedDividers) {
+      const remain = diffDays(today, d.date);
+      const dDay = remain === 0 ? 'D-Day' : remain > 0 ? `D-${remain}` : `D+${Math.abs(remain)}`;
+      const dueByDivider = milestones.filter(m => m.endDate && m.endDate <= d.date);
+      const doneByDivider = dueByDivider.filter(m => deriveStage(m, today) === 'done').length;
+      lines.push(
+        `- **${d.label}** (${d.date}, ${dDay}) — 누적 마감 대상 ${dueByDivider.length}건 (완료 ${doneByDivider}건)`
+      );
+    }
+    lines.push('');
+  }
 
   if (activeBlockers.length > 0) {
     lines.push('## 🚨 미해결 블로커');
