@@ -25,8 +25,11 @@ vi.mock('../../crdt/provider', () => ({
   activateRoom: () => {},
   deactivateRoom: () => {},
   getActiveRoom: () => null,
+  attachRoomPersistence: async () => {},
+  clearRoomCache: async () => {},
   onAwarenessChange: () => {},
   onDocReplaced: () => {},
+  onRoomDeleted: () => {},
   onRoomSynced: () => {},
   onSyncStatusChange: () => {}
 }));

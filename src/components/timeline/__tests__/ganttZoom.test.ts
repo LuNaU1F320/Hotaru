@@ -5,7 +5,10 @@ vi.mock('../../../crdt/provider', () => ({
   getSyncHttpBaseUrl: () => 'http://127.0.0.1:1',
   getStoredSyncToken: () => '',
   reconnectSyncServer: () => {},
+  attachRoomPersistence: async () => {},
+  clearRoomCache: async () => {},
   onAwarenessChange: () => {},
+  onRoomDeleted: () => {},
   onSyncStatusChange: () => {}
 }));
 vi.mock('../../../crdt/awareness', () => ({

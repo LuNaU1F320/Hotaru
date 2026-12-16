@@ -5,7 +5,8 @@ import {
   KEEPALIVE_PING_MS,
   activateRoom,
   deactivateRoom,
-  getAwareness
+  getAwareness,
+  onRoomDeleted
 } from '../provider';
 
 class FakeWebSocket {
@@ -54,9 +55,10 @@ class FakeWebSocket {
     }
   }
 
-  close() {
+  close(code = 1000, reason = '') {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code: 1000 } as CloseEvent);
+    this.onclose?.({ code, reason } as CloseEvent);
   }
 }
 
@@ -156,5 +158,26 @@ describe('provider keepalive, relaxed awareness, and background pause', () => {
     // Return to visible: should immediately open a fresh WebSocket.
     fakeDoc.setVisibility('visible');
     expect(FakeWebSocket.instances).toHaveLength(countWhileHidden + 1);
+  });
+
+  it('stops reconnecting and emits onRoomDeleted when closed with project deleted reason', () => {
+    const fakeDoc = createFakeDocument('visible');
+    (globalThis as { document?: unknown }).document = fakeDoc;
+
+    const deletedRooms: string[] = [];
+    onRoomDeleted(room => deletedRooms.push(room));
+
+    activateRoom({ room: 'deleted-room', serverUrl: 'wss://example.workers.dev', persist: false });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+
+    // Server closes room due to project deletion.
+    ws.close(1000, 'project deleted');
+    expect(deletedRooms).toEqual(['deleted-room']);
+
+    // y-websocket must not auto-reconnect even after backoff timers elapse.
+    vi.advanceTimersByTime(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
   });
 });

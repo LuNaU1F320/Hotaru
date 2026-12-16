@@ -272,6 +272,8 @@ export interface ProjectSyncLink {
   room: string;
   /** True once the room finished its first sync. Before that, local milestones may seed the room. */
   syncedOnce?: boolean;
+  /** Identifies the server room instance so a deleted & recreated room discards stale IndexedDB caches. */
+  roomEpoch?: string;
 }
 
 export interface UserProfile {

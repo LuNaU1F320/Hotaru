@@ -109,10 +109,13 @@ import {
   getStoredSyncToken,
   reconnectSyncServer,
   activateRoom,
+  attachRoomPersistence,
+  clearRoomCache,
   deactivateRoom,
   getActiveRoom,
   onAwarenessChange,
   onDocReplaced,
+  onRoomDeleted,
   onRoomSynced,
   onSyncStatusChange
 } from '../crdt/provider';
@@ -523,6 +526,70 @@ function localServerToken(get: StoreGet): string {
   return get().integrationSettings.syncNetwork?.apiToken || getStoredSyncToken();
 }
 
+function generateRoomEpoch(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function hasAuthoritativeYjs(project: ProjectData | null): boolean {
+  return Boolean(
+    project?.sync?.syncedOnce ||
+    yMilestonesMap.size > 0 ||
+    isRemoteSyncServer(project?.sync)
+  );
+}
+
+function isRemoteSyncPending(project: ProjectData | null): boolean {
+  return Boolean(isRemoteSyncServer(project?.sync) && !project?.sync?.syncedOnce);
+}
+
+/**
+ * Writes milestone updates while refusing to re-create milestones that no longer exist in an
+ * authoritative `yMilestonesMap` (except explicit `allowedNewIds`), so stale drag/simulation
+ * snapshots cannot resurrect tasks deleted by teammates.
+ */
+function writeLiveYMilestones(
+  milestones: Milestone[],
+  project: ProjectData | null,
+  allowedNewIds?: Set<string>
+): Milestone[] {
+  const toWrite = hasAuthoritativeYjs(project)
+    ? milestones.filter(m => yMilestonesMap.has(m.id) || (allowedNewIds?.has(m.id) ?? false))
+    : milestones;
+  writeYMilestones(toWrite, 'upsert');
+  return toWrite;
+}
+
+function resolveAuthoritativeMilestones(
+  fallback: Milestone[],
+  project: ProjectData | null
+): Milestone[] {
+  if (hasAuthoritativeYjs(project) && !isRemoteSyncPending(project)) {
+    return sortByGanttOrder(readYMilestones());
+  }
+  return fallback;
+}
+
+/**
+ * Reconciles in-progress simulation milestones with incoming remote Yjs changes:
+ * removes tasks deleted remotely, appends tasks added remotely, and preserves simulated edits
+ * on tasks that still exist.
+ */
+function reconcileSimulatedMilestones(
+  simulated: Milestone[],
+  prevBaseline: Milestone[] | null,
+  nextBaseline: Milestone[]
+): Milestone[] {
+  const nextIds = new Set(nextBaseline.map(m => m.id));
+  const prevIds = new Set((prevBaseline ?? []).map(m => m.id));
+  const kept = simulated.filter(m => nextIds.has(m.id) || !prevIds.has(m.id));
+  const keptIds = new Set(kept.map(m => m.id));
+  const added = nextBaseline.filter(m => !prevIds.has(m.id) && !keptIds.has(m.id));
+  return sortByGanttOrder([...kept, ...added]);
+}
+
 /** Opens the project's room on its server and shows the profile the user chose for this project. */
 function connectProjectRoom(get: StoreGet, project: ProjectData): void {
   const link = project.sync;
@@ -533,7 +600,13 @@ function connectProjectRoom(get: StoreGet, project: ProjectData): void {
     return;
   }
   const server = resolveServer(link.serverId, get().serverBookmarks, localServerToken(get));
-  activateRoom({ room: link.room, serverUrl: server?.url, token: server?.token, persist: true });
+  activateRoom({
+    room: link.room,
+    serverUrl: server?.url,
+    token: server?.token,
+    persist: true,
+    deferPersistUntilSync: isRemoteSyncServer(link)
+  });
   applyProfileForProject(get().userProfile, project.id);
 }
 
@@ -695,10 +768,10 @@ function applyProjectToWorkspace(
   const integrationSettings = mergeProjectIntegrations(globalIntegrations, ownedLinked);
   void pushConfigToSyncBridge(integrationSettings, ownedLinked);
 
-  // A room that never synced belongs to this PC's own copy, so it is seeded right away (this also keeps
-  // offline use working). Once it has synced, the server is the source of truth: writing a possibly stale
-  // local copy would overwrite newer teammate edits, so onRoomSynced only seeds a room that came back empty.
-  if (!linked.sync?.syncedOnce && linked.milestones.length > 0) {
+  // Local/offline projects seed their Yjs doc immediately when not yet synced.
+  // Remote team projects never pre-seed before connecting so stale localStorage milestones
+  // cannot collide with server tombstones and resurrect deleted tasks; onRoomSynced decides instead.
+  if (!isRemoteSyncServer(linked.sync) && !linked.sync?.syncedOnce && linked.milestones.length > 0) {
     isApplyingGanttFile = true;
     try {
       runLocalYjsTransaction(() => {
@@ -760,16 +833,22 @@ function commitMilestones(
   }
 
   runLocalYjsTransaction(() => {
-    writeYMilestones(newMilestones, 'upsert');
+    writeLiveYMilestones(newMilestones, currentProject);
   });
 
+  const finalMilestones = resolveAuthoritativeMilestones(newMilestones, currentProject);
+  const finalBounds = computeProjectBounds(finalMilestones, currentProject);
+  const selectedStillExists = finalMilestones.some(m => m.id === get().selectedId);
+  const selectionPatch: Partial<MilestoneStoreState> = selectedStillExists ? {} : { selectedId: null };
+
   if (currentProject) {
-    const updatedCp = { ...currentProject, milestones: newMilestones, updatedAt: getTodayStr() };
+    const updatedCp = { ...currentProject, milestones: finalMilestones, updatedAt: getTodayStr() };
     persistProjectState(get, set, updatedCp, {
       ...extra,
-      milestones: newMilestones,
-      timelineStartStr: bounds.startDate,
-      totalDays: bounds.totalDays,
+      ...selectionPatch,
+      milestones: finalMilestones,
+      timelineStartStr: finalBounds.startDate,
+      totalDays: finalBounds.totalDays,
       undoStack: [...undoStack.slice(-20), milestones],
       redoStack: []
     });
@@ -778,9 +857,10 @@ function commitMilestones(
 
   set({
     ...extra,
-    milestones: newMilestones,
-    timelineStartStr: bounds.startDate,
-    totalDays: bounds.totalDays,
+    ...selectionPatch,
+    milestones: finalMilestones,
+    timelineStartStr: finalBounds.startDate,
+    totalDays: finalBounds.totalDays,
     undoStack: [...undoStack.slice(-20), milestones],
     redoStack: []
   });
@@ -1021,28 +1101,41 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
       // Subscribe to Yjs changes
       const handleMilestonesChanged = () => {
-        const { currentProject, simulationMode } = get();
+        const { currentProject, simulationMode, baselineMilestones, milestones, selectedId } = get();
         if (!currentProject) return;
 
-        const rawArr = readYMilestones();
-        if (rawArr.length > 0) {
-          const arr = sortByGanttOrder(rawArr);
+        const arr = sortByGanttOrder(readYMilestones());
+        if (simulationMode) {
+          const reconciled = reconcileSimulatedMilestones(milestones, baselineMilestones, arr);
+          const simBounds = computeProjectBounds(reconciled, currentProject);
+          set({
+            milestones: reconciled,
+            baselineMilestones: arr,
+            timelineStartStr: simBounds.startDate,
+            totalDays: simBounds.totalDays
+          });
+          return;
+        }
 
-          const bounds = computeProjectBounds(arr, currentProject);
-          if (localYjsDepth === 0 && !isApplyingGanttFile && !simulationMode) {
-            const updatedCp = { ...currentProject, milestones: arr, updatedAt: getTodayStr() };
-            persistProjectState(get, set, updatedCp, {
-              milestones: arr,
-              timelineStartStr: bounds.startDate,
-              totalDays: bounds.totalDays
-            });
-          } else {
-            set({
-              milestones: arr,
-              timelineStartStr: bounds.startDate,
-              totalDays: bounds.totalDays
-            });
-          }
+        const bounds = computeProjectBounds(arr, currentProject);
+        const selectionPatch: Partial<MilestoneStoreState> = arr.some(m => m.id === selectedId)
+          ? {}
+          : { selectedId: null };
+        if (localYjsDepth === 0 && !isApplyingGanttFile) {
+          const updatedCp = { ...currentProject, milestones: arr, updatedAt: getTodayStr() };
+          persistProjectState(get, set, updatedCp, {
+            ...selectionPatch,
+            milestones: arr,
+            timelineStartStr: bounds.startDate,
+            totalDays: bounds.totalDays
+          });
+        } else {
+          set({
+            ...selectionPatch,
+            milestones: arr,
+            timelineStartStr: bounds.startDate,
+            totalDays: bounds.totalDays
+          });
         }
       };
 
@@ -1052,8 +1145,21 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         const { currentProject, milestones } = get();
         if (!currentProject) return;
         const remote = readRemoteProjectMeta(currentProject.settings);
-        if (!remote || !remoteMetaDiffers(currentProject, remote)) return;
-        const nextProject = { ...currentProject, ...remote, updatedAt: getTodayStr() };
+        const rawEpoch = yMetaMap.get('roomEpoch');
+        const remoteEpoch = typeof rawEpoch === 'string' && rawEpoch.trim() ? rawEpoch.trim() : undefined;
+        const epochDiffers = Boolean(
+          remoteEpoch && currentProject.sync && currentProject.sync.roomEpoch !== remoteEpoch
+        );
+        const metaDiffers = Boolean(remote && remoteMetaDiffers(currentProject, remote));
+        if (!metaDiffers && !epochDiffers) return;
+        const nextProject: ProjectData = {
+          ...currentProject,
+          ...(remote ?? {}),
+          ...(epochDiffers && currentProject.sync
+            ? { sync: { ...currentProject.sync, roomEpoch: remoteEpoch } }
+            : {}),
+          updatedAt: getTodayStr()
+        };
         const bounds = computeProjectBounds(milestones, nextProject);
         persistProjectState(get, set, nextProject, {
           timelineStartStr: bounds.startDate,
@@ -1069,24 +1175,101 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       bindDocObservers();
       onDocReplaced(bindDocObservers);
 
-      // First sync of a room: adopt the shared project meta, or seed an empty room from the local copy.
+      // Sync completion: verify room epoch (wiping stale IndexedDB if the room was recreated),
+      // seed only genuinely uninitialized empty rooms, and adopt authoritative server milestones.
       onRoomSynced((room) => {
-        const { currentProject, milestones, userProfile } = get();
+        const { currentProject, milestones, userProfile, simulationMode, baselineMilestones, selectedId } = get();
         if (!currentProject?.sync || currentProject.sync.room !== room) return;
-        const remote = readRemoteProjectMeta(currentProject.settings);
-        if (readYMilestones().length === 0 && milestones.length > 0) {
+
+        const rawServerEpoch = yMetaMap.get('roomEpoch');
+        const serverEpoch =
+          typeof rawServerEpoch === 'string' && rawServerEpoch.trim() ? rawServerEpoch.trim() : undefined;
+        const localEpoch = currentProject.sync.roomEpoch;
+        const epochMismatch = Boolean(localEpoch && serverEpoch !== localEpoch);
+
+        const roomInitializedOnServer =
+          yMilestonesMap.size > 0 || yMetaMap.size > 0 || yPlanDocsMap.size > 0;
+        const shouldSeedEmptyRoom =
+          !currentProject.sync.syncedOnce && !roomInitializedOnServer && milestones.length > 0;
+
+        if (shouldSeedEmptyRoom) {
           runLocalYjsTransaction(() => {
             writeYMilestones(milestones, 'replace');
           });
         }
+
+        let resolvedEpoch = serverEpoch;
+        if (!resolvedEpoch) {
+          resolvedEpoch = generateRoomEpoch();
+          ydoc.transact(() => {
+            yMetaMap.set('roomEpoch', resolvedEpoch!);
+          });
+        }
+
+        attachRoomPersistence(room, { reset: epochMismatch });
+
+        const syncedMilestones = sortByGanttOrder(readYMilestones());
+        const remote = readRemoteProjectMeta(currentProject.settings);
         const baseMembers = remote?.members ?? currentProject.members;
         const nextMembers = ensureMemberForProfile(baseMembers, userProfile, currentProject.id);
-        persistProjectState(get, set, {
+        const nextProject: ProjectData = {
           ...currentProject,
           ...(remote ?? {}),
           members: nextMembers,
+          milestones: syncedMilestones,
+          sync: { ...currentProject.sync, syncedOnce: true, roomEpoch: resolvedEpoch }
+        };
+
+        if (simulationMode) {
+          const reconciled = reconcileSimulatedMilestones(milestones, baselineMilestones, syncedMilestones);
+          const simBounds = computeProjectBounds(reconciled, nextProject);
+          persistProjectState(get, set, nextProject, {
+            milestones: reconciled,
+            baselineMilestones: syncedMilestones,
+            timelineStartStr: simBounds.startDate,
+            totalDays: simBounds.totalDays
+          });
+          return;
+        }
+
+        const bounds = computeProjectBounds(syncedMilestones, nextProject);
+        const selectionPatch: Partial<MilestoneStoreState> = syncedMilestones.some(m => m.id === selectedId)
+          ? {}
+          : { selectedId: null };
+        persistProjectState(get, set, nextProject, {
+          ...selectionPatch,
+          milestones: syncedMilestones,
+          timelineStartStr: bounds.startDate,
+          totalDays: bounds.totalDays
+        });
+      });
+
+      // Server explicitly deleted the open room: keep the user's local copy without recreating the room on the server.
+      onRoomDeleted((room) => {
+        const { currentProject, milestones } = get();
+        if (!currentProject?.sync || currentProject.sync.room !== room) return;
+        void clearRoomCache(room);
+        const detached: ProjectData = {
+          ...currentProject,
           milestones,
-          sync: { ...currentProject.sync, syncedOnce: true }
+          sync: { serverId: NONE_SERVER_ID, room, syncedOnce: false }
+        };
+        persistProjectState(get, set, detached, { isSyncConnected: false });
+        connectProjectRoom(get, detached);
+        if (milestones.length > 0) {
+          isApplyingGanttFile = true;
+          try {
+            runLocalYjsTransaction(() => {
+              writeYMilestones(milestones, 'replace');
+            });
+          } finally {
+            isApplyingGanttFile = false;
+          }
+        }
+        get().addNotification({
+          type: 'info',
+          title: '서버 프로젝트 삭제됨',
+          body: '서버에서 프로젝트가 삭제되어 이 PC 전용(로컬) 모드로 전환되었습니다.'
         });
       });
 
@@ -1233,7 +1416,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       return;
     }
     const nextProjects = projects.map(p =>
-      p.sync?.serverId === id ? { ...p, sync: { ...p.sync, serverId: NONE_SERVER_ID, syncedOnce: false } } : p
+      p.sync?.serverId === id
+        ? { ...p, sync: { serverId: NONE_SERVER_ID, room: p.sync.room, syncedOnce: false } }
+        : p
     );
     try {
       localStorage.setItem(STORAGE_KEY_PROJECTS, JSON.stringify(nextProjects));
@@ -1246,16 +1431,44 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     if (nextCurrent && currentProject?.sync?.serverId === id) {
       set({ isSyncConnected: false });
       connectProjectRoom(get, nextCurrent);
+      if (nextCurrent.milestones.length > 0) {
+        isApplyingGanttFile = true;
+        try {
+          runLocalYjsTransaction(() => {
+            writeYMilestones(nextCurrent.milestones, 'replace');
+          });
+        } finally {
+          isApplyingGanttFile = false;
+        }
+      }
     }
   },
 
   setProjectServer: (serverId: string) => {
-    const { currentProject } = get();
+    const { currentProject, milestones } = get();
     if (!currentProject?.sync || currentProject.sync.serverId === serverId) return;
-    const updated: ProjectData = { ...currentProject, sync: { ...currentProject.sync, serverId, syncedOnce: false } };
+    const room = currentProject.sync.room;
+    // Clear the previous server's IndexedDB updates so old Y.Doc lineage cannot pollute the target room.
+    deactivateRoom();
+    void clearRoomCache(room);
+    const updated: ProjectData = {
+      ...currentProject,
+      milestones,
+      sync: { serverId, room, syncedOnce: false }
+    };
     persistProjectState(get, set, updated);
     if (serverId === NONE_SERVER_ID) set({ isSyncConnected: false });
     connectProjectRoom(get, updated);
+    if (serverId === NONE_SERVER_ID && milestones.length > 0) {
+      isApplyingGanttFile = true;
+      try {
+        runLocalYjsTransaction(() => {
+          writeYMilestones(milestones, 'replace');
+        });
+      } finally {
+        isApplyingGanttFile = false;
+      }
+    }
   },
 
   pushIntegrationsToRemoteServer: async () => {
@@ -1402,6 +1615,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
   deleteProject: (projectId: string) => {
     const { projects, currentProject } = get();
+    const targetProject = projects.find(p => p.id === projectId);
     clearPendingGanttSave(projectId);
     const updatedPaths = setProjectGanttPath(projectId, null);
     const filtered = projects.filter(p => p.id !== projectId);
@@ -1410,16 +1624,26 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     } catch {}
 
     if (currentProject?.id === projectId) {
+      setActiveEditingMilestone(null);
+      deactivateRoom();
       set({
         projects: filtered,
         ganttFilePaths: updatedPaths,
         currentProject: null,
         currentView: 'project_hub',
+        selectedId: null,
+        simulationMode: false,
+        cascadeInfo: {},
         ganttFileStatus: 'idle',
         ganttFileError: null
       });
     } else {
       set({ projects: filtered, ganttFilePaths: updatedPaths });
+    }
+
+    const room = targetProject?.sync?.room;
+    if (room && !filtered.some(p => p.sync?.room === room)) {
+      void clearRoomCache(room);
     }
   },
 
@@ -2081,9 +2305,13 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       return { ok: true };
     }
 
+    if (hasAuthoritativeYjs(currentProject) && !yMilestonesMap.has(oldId)) {
+      return { ok: false, error: '이미 삭제된 마일스톤입니다.' };
+    }
+
     runLocalYjsTransaction(() => {
       yMilestonesMap.delete(oldId);
-      writeYMilestones(nextMilestones, 'upsert');
+      writeLiveYMilestones(nextMilestones, currentProject, new Set([trimmed]));
       // Move any cached plan-doc snapshots keyed by `${oldId}|...` to `${trimmed}|...`.
       const oldPrefix = `${oldId}|`;
       const moves: Array<[string, any]> = [];
@@ -2098,8 +2326,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       }
     });
 
+    const finalMilestones = resolveAuthoritativeMilestones(nextMilestones, currentProject);
     const nextState: Partial<MilestoneStoreState> = {
-      milestones: nextMilestones,
+      milestones: finalMilestones,
       selectedId: nextSelectedId,
       cascadeInfo: nextCascade,
       undoStack: [...undoStack.slice(-20), milestones],
@@ -2110,7 +2339,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       persistProjectState(
         get,
         set,
-        { ...currentProject, milestones: nextMilestones, updatedAt: getTodayStr() },
+        { ...currentProject, milestones: finalMilestones, updatedAt: getTodayStr() },
         nextState
       );
     } else {
@@ -2145,13 +2374,15 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       });
     } else {
       runLocalYjsTransaction(() => {
-        writeYMilestones(newMilestones, 'upsert');
+        writeLiveYMilestones(newMilestones, currentProject, new Set([normalizedMilestone.id]));
       });
 
+      const finalMilestones = resolveAuthoritativeMilestones(newMilestones, currentProject);
+      const finalBounds = computeProjectBounds(finalMilestones, currentProject);
       const nextState: Partial<MilestoneStoreState> = {
-        milestones: newMilestones,
-        timelineStartStr: bounds.startDate,
-        totalDays: bounds.totalDays,
+        milestones: finalMilestones,
+        timelineStartStr: finalBounds.startDate,
+        totalDays: finalBounds.totalDays,
         undoStack: [...undoStack.slice(-20), milestones],
         redoStack: []
       };
@@ -2160,7 +2391,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         persistProjectState(
           get,
           set,
-          { ...currentProject, milestones: newMilestones, updatedAt: getTodayStr() },
+          { ...currentProject, milestones: finalMilestones, updatedAt: getTodayStr() },
           nextState
         );
       } else {
@@ -2204,14 +2435,16 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     } else {
       runLocalYjsTransaction(() => {
         yMilestonesMap.delete(id);
-        writeYMilestones(filtered, 'upsert');
+        writeLiveYMilestones(filtered, currentProject);
       });
 
+      const finalMilestones = resolveAuthoritativeMilestones(filtered, currentProject);
+      const finalBounds = computeProjectBounds(finalMilestones, currentProject);
       const nextState: Partial<MilestoneStoreState> = {
-        milestones: filtered,
+        milestones: finalMilestones,
         selectedId: null,
-        timelineStartStr: bounds.startDate,
-        totalDays: bounds.totalDays,
+        timelineStartStr: finalBounds.startDate,
+        totalDays: finalBounds.totalDays,
         undoStack: [...undoStack.slice(-20), milestones],
         redoStack: []
       };
@@ -2220,7 +2453,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         persistProjectState(
           get,
           set,
-          { ...currentProject, milestones: filtered, updatedAt: getTodayStr() },
+          { ...currentProject, milestones: finalMilestones, updatedAt: getTodayStr() },
           nextState
         );
       } else {
@@ -2261,23 +2494,27 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       m.id === milestoneId || cascadeInfo[m.id] ? { ...m, updatedAt: nowIso } : m
     );
     if (!simulationMode) {
+      const { currentProject: cp } = get();
       runLocalYjsTransaction(() => {
-        writeYMilestones(stampedMilestones, 'upsert');
+        writeLiveYMilestones(stampedMilestones, cp);
       });
 
+      const finalMilestones = resolveAuthoritativeMilestones(stampedMilestones, cp);
+      const finalBounds = computeProjectBounds(finalMilestones, cp);
       // `milestones` already holds the drag preview, so the undo entry must be the pre-drag state
       const nextState: Partial<MilestoneStoreState> = {
-        milestones: stampedMilestones,
+        milestones: finalMilestones,
+        timelineStartStr: finalBounds.startDate,
+        totalDays: finalBounds.totalDays,
         undoStack: [...undoStack.slice(-20), before],
         redoStack: []
       };
 
-      const { currentProject: cp } = get();
       if (cp) {
         persistProjectState(
           get,
           set,
-          { ...cp, milestones: stampedMilestones, updatedAt: getTodayStr() },
+          { ...cp, milestones: finalMilestones, updatedAt: getTodayStr() },
           nextState
         );
       } else {
@@ -2312,7 +2549,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   toggleSimulation: (enabled: boolean) => {
-    const { milestones, baselineMilestones } = get();
+    const { milestones, baselineMilestones, currentProject } = get();
     if (enabled) {
       set({
         simulationMode: true,
@@ -2320,11 +2557,18 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       });
     } else {
       if (baselineMilestones) {
+        const restored =
+          hasAuthoritativeYjs(currentProject) && !isRemoteSyncPending(currentProject)
+            ? sortByGanttOrder(readYMilestones())
+            : JSON.parse(JSON.stringify(baselineMilestones));
+        const bounds = computeProjectBounds(restored, currentProject);
         set({
           simulationMode: false,
-          milestones: JSON.parse(JSON.stringify(baselineMilestones)),
+          milestones: restored,
           baselineMilestones: null,
-          cascadeInfo: {}
+          cascadeInfo: {},
+          timelineStartStr: bounds.startDate,
+          totalDays: bounds.totalDays
         });
       } else {
         set({ simulationMode: false });
@@ -2333,23 +2577,38 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   applySimulation: () => {
-    const { milestones, currentProject } = get();
+    const { milestones, baselineMilestones, currentProject } = get();
+    const baseIds = new Set((baselineMilestones ?? []).map(m => m.id));
+    const currentIds = new Set(milestones.map(m => m.id));
+    const allowedNewIds = new Set(milestones.filter(m => !baseIds.has(m.id)).map(m => m.id));
+
     runLocalYjsTransaction(() => {
-      writeYMilestones(milestones, 'upsert');
+      for (const id of baseIds) {
+        if (!currentIds.has(id)) yMilestonesMap.delete(id);
+      }
+      writeLiveYMilestones(milestones, currentProject, allowedNewIds);
     });
 
+    const finalMilestones = resolveAuthoritativeMilestones(milestones, currentProject);
+    const bounds = computeProjectBounds(finalMilestones, currentProject);
     if (currentProject) {
       persistProjectState(
         get,
         set,
-        { ...currentProject, milestones, updatedAt: getTodayStr() },
+        { ...currentProject, milestones: finalMilestones, updatedAt: getTodayStr() },
         {
+          milestones: finalMilestones,
+          timelineStartStr: bounds.startDate,
+          totalDays: bounds.totalDays,
           simulationMode: false,
           baselineMilestones: null
         }
       );
     } else {
       set({
+        milestones: finalMilestones,
+        timelineStartStr: bounds.startDate,
+        totalDays: bounds.totalDays,
         simulationMode: false,
         baselineMilestones: null
       });
@@ -2362,11 +2621,18 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   revertSimulation: () => {
-    const { baselineMilestones } = get();
+    const { baselineMilestones, currentProject } = get();
     if (baselineMilestones) {
+      const restored =
+        hasAuthoritativeYjs(currentProject) && !isRemoteSyncPending(currentProject)
+          ? sortByGanttOrder(readYMilestones())
+          : JSON.parse(JSON.stringify(baselineMilestones));
+      const bounds = computeProjectBounds(restored, currentProject);
       set({
-        milestones: JSON.parse(JSON.stringify(baselineMilestones)),
-        cascadeInfo: {}
+        milestones: restored,
+        cascadeInfo: {},
+        timelineStartStr: bounds.startDate,
+        totalDays: bounds.totalDays
       });
     }
   },

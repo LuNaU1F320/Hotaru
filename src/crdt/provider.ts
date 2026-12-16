@@ -1,4 +1,4 @@
-import { IndexeddbPersistence } from 'y-indexeddb';
+import { IndexeddbPersistence, clearDocument } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import type { Doc } from 'yjs';
 import { replaceYDoc, ydoc } from './ydoc';
@@ -85,12 +85,24 @@ export interface ActivateRoomOptions {
   token?: string;
   /** Cache the room in IndexedDB so it opens instantly and survives offline. */
   persist?: boolean;
+  /**
+   * For remote team rooms, wait for the server's SyncStep2 (or offline fallback) before loading
+   * IndexedDB so a deleted/recreated room's epoch can be verified before old local updates merge.
+   */
+  deferPersistUntilSync?: boolean;
 }
+
+/** Delay before loading IndexedDB offline fallback when a remote room has not synced yet. */
+export const OFFLINE_IDB_FALLBACK_MS = 1500;
 
 let indexeddbProvider: IndexeddbPersistence | null = null;
 let websocketProvider: WebsocketProvider | null = null;
 let providerCleanup: (() => void) | null = null;
 let activeRoom: string | null = null;
+let activePersistEnabled = false;
+let persistenceAttached = false;
+let idbFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+const pendingRoomOps = new Map<string, Promise<void>>();
 
 function configureRelaxedAwareness(rawAwareness: WebsocketProvider['awareness']): void {
   const awareness = rawAwareness as unknown as InternalAwareness;
@@ -259,6 +271,87 @@ const statusCallbacks = new Set<(status: SyncStatus) => void>();
 const awarenessCallbacks = new Set<() => void>();
 const docReplacedCallbacks = new Set<() => void>();
 const syncedCallbacks = new Set<(room: string) => void>();
+const roomDeletedCallbacks = new Set<(room: string) => void>();
+
+function enqueueRoomOp(room: string, op: () => Promise<void>): Promise<void> {
+  const prev = pendingRoomOps.get(room) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(op)
+    .catch(() => {});
+  pendingRoomOps.set(room, next);
+  void next.then(() => {
+    if (pendingRoomOps.get(room) === next) {
+      pendingRoomOps.delete(room);
+    }
+  });
+  return next;
+}
+
+function clearIdbFallbackTimer(): void {
+  if (idbFallbackTimer !== null) {
+    clearTimeout(idbFallbackTimer);
+    idbFallbackTimer = null;
+  }
+}
+
+/** Attaches IndexedDB persistence for the active room, optionally wiping stale cached updates first. */
+export async function attachRoomPersistence(room: string, options?: { reset?: boolean }): Promise<void> {
+  if (!activePersistEnabled || activeRoom !== room) return;
+  if (persistenceAttached && !options?.reset) return;
+
+  persistenceAttached = true;
+  clearIdbFallbackTimer();
+  const targetDoc = ydoc;
+
+  const attachNow = () => {
+    if (
+      typeof indexedDB === 'undefined' ||
+      targetDoc !== ydoc ||
+      activeRoom !== room ||
+      indexeddbProvider
+    ) {
+      return;
+    }
+    indexeddbProvider = new IndexeddbPersistence(room, targetDoc);
+  };
+
+  if (options?.reset) {
+    const prevProvider = indexeddbProvider;
+    indexeddbProvider = null;
+    await enqueueRoomOp(room, async () => {
+      if (prevProvider) await prevProvider.destroy().catch(() => {});
+      if (typeof indexedDB !== 'undefined') await clearDocument(room).catch(() => {});
+    });
+    attachNow();
+    return;
+  }
+
+  const pending = pendingRoomOps.get(room);
+  if (pending) {
+    await pending;
+  }
+  attachNow();
+}
+
+/** Clears the cached IndexedDB database for a room (after closing it if currently open). */
+export async function clearRoomCache(room: string): Promise<void> {
+  if (!room) return;
+  if (activeRoom === room) {
+    const prevProvider = indexeddbProvider;
+    indexeddbProvider = null;
+    persistenceAttached = false;
+    await enqueueRoomOp(room, async () => {
+      if (prevProvider) await prevProvider.destroy().catch(() => {});
+      if (typeof indexedDB !== 'undefined') await clearDocument(room).catch(() => {});
+    });
+    return;
+  }
+  if (typeof indexedDB === 'undefined') return;
+  await enqueueRoomOp(room, async () => {
+    await clearDocument(room).catch(() => {});
+  });
+}
 
 function attachProviderListeners(provider: WebsocketProvider, room: string) {
   provider.on('status', (event: { status: SyncStatus }) => {
@@ -267,7 +360,30 @@ function attachProviderListeners(provider: WebsocketProvider, room: string) {
   });
   provider.on('sync', (isSynced: boolean) => {
     if (provider !== websocketProvider || !isSynced) return;
+    clearIdbFallbackTimer();
     syncedCallbacks.forEach(cb => cb(room));
+    if (activePersistEnabled && !persistenceAttached) {
+      void attachRoomPersistence(room);
+    }
+  });
+  provider.on('connection-close', (event: CloseEvent | null) => {
+    if (provider !== websocketProvider) return;
+    if (event?.reason === 'project deleted') {
+      clearIdbFallbackTimer();
+      provider.disconnect();
+      statusCallbacks.forEach(cb => cb('disconnected'));
+      roomDeletedCallbacks.forEach(cb => cb(room));
+      return;
+    }
+    if (activePersistEnabled && !persistenceAttached && !provider.synced) {
+      void attachRoomPersistence(room);
+    }
+  });
+  provider.on('connection-error', () => {
+    if (provider !== websocketProvider) return;
+    if (activePersistEnabled && !persistenceAttached && !provider.synced) {
+      void attachRoomPersistence(room);
+    }
   });
   provider.awareness.on('change', () => {
     if (provider !== websocketProvider) return;
@@ -277,6 +393,9 @@ function attachProviderListeners(provider: WebsocketProvider, room: string) {
 
 function teardownRoom(): void {
   const oldDoc: Doc = ydoc;
+  const oldRoom = activeRoom;
+  const oldIdb = indexeddbProvider;
+  clearIdbFallbackTimer();
   try {
     providerCleanup?.();
   } catch {}
@@ -285,12 +404,20 @@ function teardownRoom(): void {
     websocketProvider?.disconnect();
     websocketProvider?.destroy();
   } catch {}
-  try {
-    void indexeddbProvider?.destroy();
-  } catch {}
   websocketProvider = null;
   indexeddbProvider = null;
   activeRoom = null;
+  activePersistEnabled = false;
+  persistenceAttached = false;
+  if (oldIdb) {
+    if (oldRoom) {
+      void enqueueRoomOp(oldRoom, async () => {
+        await oldIdb.destroy().catch(() => {});
+      });
+    } else {
+      void oldIdb.destroy().catch(() => {});
+    }
+  }
   oldDoc.destroy();
 }
 
@@ -305,10 +432,8 @@ export function activateRoom(options: ActivateRoomOptions): void {
   const serverUrl = options.serverUrl ? normalizeWsUrl(options.serverUrl) : DEFAULT_SERVER_URL;
   const token = (options.token || '').trim();
   activeRoom = options.room;
-
-  if (options.persist !== false) {
-    indexeddbProvider = new IndexeddbPersistence(options.room, ydoc);
-  }
+  activePersistEnabled = options.persist !== false;
+  persistenceAttached = false;
 
   let handlePong: () => void = () => {};
   const WebSocketPolyfill = options.serverUrl
@@ -328,6 +453,19 @@ export function activateRoom(options: ActivateRoomOptions): void {
     providerCleanup = net.cleanup;
   }
   attachProviderListeners(provider, options.room);
+
+  if (activePersistEnabled) {
+    if (options.deferPersistUntilSync && options.serverUrl) {
+      idbFallbackTimer = setTimeout(() => {
+        idbFallbackTimer = null;
+        if (provider === websocketProvider && !persistenceAttached) {
+          void attachRoomPersistence(options.room);
+        }
+      }, OFFLINE_IDB_FALLBACK_MS);
+    } else {
+      void attachRoomPersistence(options.room);
+    }
+  }
 
   statusCallbacks.forEach(cb => cb(options.serverUrl ? 'connecting' : 'disconnected'));
   docReplacedCallbacks.forEach(cb => cb());
@@ -369,6 +507,11 @@ export function onDocReplaced(callback: () => void): void {
 /** Fires whenever the open room finished its initial sync with the server. */
 export function onRoomSynced(callback: (room: string) => void): void {
   syncedCallbacks.add(callback);
+}
+
+/** Fires when the server explicitly closes a room because the project was deleted. */
+export function onRoomDeleted(callback: (room: string) => void): void {
+  roomDeletedCallbacks.add(callback);
 }
 
 /** Remembers the URL and token of the server bundled with this app. Reconnecting is up to the caller. */
