@@ -142,9 +142,15 @@ import {
 export type AppView = 'profile_setup' | 'project_hub' | 'workspace';
 export type WorkspaceView = 'gantt' | 'kanban';
 
+/** True only when the workspace is in Gantt mode and expanded to fill the content area. */
+export function isGanttFullView(workspaceView: WorkspaceView, ganttExpanded: boolean): boolean {
+  return workspaceView === 'gantt' && ganttExpanded;
+}
+
 interface MilestoneStoreState {
   currentView: AppView;
   workspaceView: WorkspaceView;
+  ganttExpanded: boolean;
   userProfile: UserProfile | null;
 
   // Project Hub State
@@ -243,6 +249,8 @@ interface MilestoneStoreState {
   /** Sets an arbitrary day width (px), clamped to the supported range. */
   setDayWidth: (width: number) => void;
   setWorkspaceView: (view: WorkspaceView) => void;
+  setGanttExpanded: (expanded: boolean) => void;
+  toggleGanttExpanded: () => void;
   setActiveBlockerTag: (tag: BlockerTag) => void;
   clearCascade: () => void;
   setSearchQuery: (query: string) => void;
@@ -330,6 +338,7 @@ const STORAGE_KEY_PROFILE = 'hotaru_user_profile_v2';
 const STORAGE_KEY_PROJECTS = 'hotaru_saved_projects_v2';
 const STORAGE_KEY_INTEGRATIONS = 'hotaru_integrations_v1';
 const STORAGE_KEY_WORKSPACE_VIEW = 'hotaru_workspace_view_v1';
+const STORAGE_KEY_GANTT_EXPANDED = 'hotaru_gantt_expanded_v1';
 
 /** Day column widths (px) the timeline can step through; 54/28/14/7 are the named zoom presets. */
 export const DAY_WIDTH_STEPS = [4, 7, 10, 14, 20, 28, 36, 46, 54, 72];
@@ -355,6 +364,14 @@ function readWorkspaceView(): WorkspaceView {
     return localStorage.getItem(STORAGE_KEY_WORKSPACE_VIEW) === 'kanban' ? 'kanban' : 'gantt';
   } catch {
     return 'gantt';
+  }
+}
+
+function readGanttExpanded(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY_GANTT_EXPANDED) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -1015,6 +1032,7 @@ const defaultIntegrationSettings: IntegrationSettings = {
 export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   currentView: 'profile_setup',
   workspaceView: readWorkspaceView(),
+  ganttExpanded: readGanttExpanded(),
   userProfile: null,
   projects: [],
   currentProject: null,
@@ -2119,6 +2137,17 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       localStorage.setItem(STORAGE_KEY_WORKSPACE_VIEW, view);
     } catch {}
     set({ workspaceView: view });
+  },
+
+  setGanttExpanded: (expanded: boolean) => {
+    try {
+      localStorage.setItem(STORAGE_KEY_GANTT_EXPANDED, String(expanded));
+    } catch {}
+    set({ ganttExpanded: expanded });
+  },
+
+  toggleGanttExpanded: () => {
+    get().setGanttExpanded(!get().ganttExpanded);
   },
 
   setActiveBlockerTag: (tag: BlockerTag) => {

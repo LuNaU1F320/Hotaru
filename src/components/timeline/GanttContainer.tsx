@@ -48,6 +48,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     milestones,
     totalDays,
     dayWidth,
+    ganttExpanded,
     applyDragPreview,
     commitDrag,
     searchQuery,
@@ -431,9 +432,13 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     };
   }, []);
 
+  const sectionClassName = `relative bg-white flex flex-col overflow-hidden flex-1 min-h-0 ${
+    ganttExpanded ? 'rounded-none border-0 shadow-none' : 'rounded-2xl border border-slate-200 shadow-xs'
+  }`;
+
   if (milestones.length === 0) {
     return (
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-0">
+      <section className={sectionClassName}>
         <TimelineHeader />
         <EmptyMilestonesView onOpenAddModal={onOpenAddModal} />
       </section>
@@ -442,7 +447,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
 
   if (visibleMilestones.length === 0) {
     return (
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-0">
+      <section className={sectionClassName}>
         <TimelineHeader />
         <div className="flex-1 flex flex-col items-center justify-center p-10 gap-3 text-center">
           <p className="text-sm font-semibold text-slate-700">조건에 맞는 마일스톤이 없습니다.</p>
@@ -462,7 +467,7 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
   const totalHeight = visibleMilestones.length * ROW_HEIGHT;
 
   return (
-    <section className="relative bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col overflow-hidden flex-1 min-h-0">
+    <section className={sectionClassName}>
       <TimelineHeader />
 
       <div

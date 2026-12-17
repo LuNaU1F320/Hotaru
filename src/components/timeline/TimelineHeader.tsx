@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Flag } from 'lucide-react';
+import { Flag, Maximize2, Minimize2 } from 'lucide-react';
 import { useMilestoneStore, DAY_WIDTH_MIN, DAY_WIDTH_MAX } from '../../store/useMilestoneStore';
 import {
   getTodayStr,
@@ -23,6 +23,8 @@ export const TimelineHeader: React.FC = () => {
     setZoomLevel,
     stepDayWidth,
     setDayWidth,
+    ganttExpanded,
+    toggleGanttExpanded,
     milestones,
     currentProject,
     cascadeInfo,
@@ -56,109 +58,133 @@ export const TimelineHeader: React.FC = () => {
   return (
     <div className="bg-slate-50/90 border-b border-slate-200 shrink-0 z-20 select-none">
       {/* View Switcher, Search & Toolbar */}
-      <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70">
-        <div className="flex flex-wrap items-center gap-3">
-          <ViewSwitcher />
+      <div className="px-4 py-2 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200/70">
+        <ViewSwitcher />
 
-          {/* Fine zoom: one notch per click, stepping through DAY_WIDTH_STEPS */}
-          <div className="inline-flex items-center rounded-xl bg-slate-200/70 p-0.5 text-xs font-medium">
-            <button
-              onClick={() => stepDayWidth(-1)}
-              disabled={dayWidth <= DAY_WIDTH_MIN}
-              title="축소 (Ctrl+휠 다운)"
-              aria-label="타임라인 축소"
-              className="px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
-            >
-              −
-            </button>
-            <button
-              onClick={() => stepDayWidth(1)}
-              disabled={dayWidth >= DAY_WIDTH_MAX}
-              title="확대 (Ctrl+휠 업)"
-              aria-label="타임라인 확대"
-              className="px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
-            >
-              +
-            </button>
-            <button
-              onClick={fitToRange}
-              disabled={milestones.length === 0}
-              title="전체 일정이 화면 폭에 맞도록 확대/축소"
-              className="ml-0.5 px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
-            >
-              맞춤
-            </button>
-          </div>
-
-          {/* Zoom Level Switcher */}
-          <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 text-xs font-medium">
-            <button
-              onClick={() => setZoomLevel('day')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                zoomLevel === 'day' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              일간
-            </button>
-            <button
-              onClick={() => setZoomLevel('week')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                zoomLevel === 'week' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              주간
-            </button>
-            <button
-              onClick={() => setZoomLevel('month')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                zoomLevel === 'month' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              월간
-            </button>
-            <button
-              onClick={() => setZoomLevel('quarter')}
-              className={`px-2.5 py-1 rounded-lg transition-all ${
-                zoomLevel === 'quarter' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              분기
-            </button>
-          </div>
-
-          <FilterControls />
-
+        {/* Fine zoom: one notch per click, stepping through DAY_WIDTH_STEPS */}
+        <div className="inline-flex items-center rounded-xl bg-slate-200/70 p-0.5 text-xs font-medium">
           <button
-            type="button"
-            onClick={() => setIsDividerModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50/50 transition-colors"
-            title="중간 태스크 날짜 구분선 관리"
+            onClick={() => stepDayWidth(-1)}
+            disabled={dayWidth <= DAY_WIDTH_MIN}
+            title="축소 (Ctrl+휠 다운)"
+            aria-label="타임라인 축소"
+            className="px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
           >
-            <Flag className="w-3.5 h-3.5 text-indigo-600" />
-            <span>구분선</span>
-            {dividerCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">
-                {dividerCount}
-              </span>
-            )}
+            −
           </button>
-
-          <div className="hidden xl:flex items-center gap-3 text-[11px] text-slate-500">
-            <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" />정상</span>
-            <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-amber-500" />주의</span>
-            <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-rose-500" />지연</span>
-            <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rotate-45 bg-indigo-600 inline-block" />기점</span>
-          </div>
+          <button
+            onClick={() => stepDayWidth(1)}
+            disabled={dayWidth >= DAY_WIDTH_MAX}
+            title="확대 (Ctrl+휠 업)"
+            aria-label="타임라인 확대"
+            className="px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
+          >
+            +
+          </button>
+          <button
+            onClick={fitToRange}
+            disabled={milestones.length === 0}
+            title="전체 일정이 화면 폭에 맞도록 확대/축소"
+            className="ml-0.5 px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 disabled:opacity-35 disabled:cursor-not-allowed transition-all"
+          >
+            맞춤
+          </button>
         </div>
 
-        {cascadedCount > 0 && (
+        {/* Zoom Level Switcher */}
+        <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 text-xs font-medium">
           <button
-            onClick={clearCascade}
-            className="text-xs font-semibold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg border border-rose-200 transition-colors"
+            onClick={() => setZoomLevel('day')}
+            className={`px-2.5 py-1 rounded-lg transition-all ${
+              zoomLevel === 'day' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            연쇄 하이라이트 지우기
+            일간
           </button>
-        )}
+          <button
+            onClick={() => setZoomLevel('week')}
+            className={`px-2.5 py-1 rounded-lg transition-all ${
+              zoomLevel === 'week' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            주간
+          </button>
+          <button
+            onClick={() => setZoomLevel('month')}
+            className={`px-2.5 py-1 rounded-lg transition-all ${
+              zoomLevel === 'month' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            월간
+          </button>
+          <button
+            onClick={() => setZoomLevel('quarter')}
+            className={`px-2.5 py-1 rounded-lg transition-all ${
+              zoomLevel === 'quarter' ? 'bg-white text-slate-900 shadow-2xs font-bold' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            분기
+          </button>
+        </div>
+
+        <FilterControls />
+
+        <button
+          type="button"
+          onClick={() => setIsDividerModalOpen(true)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50/50 transition-colors"
+          title="중간 태스크 날짜 구분선 관리"
+        >
+          <Flag className="w-3.5 h-3.5 text-indigo-600" />
+          <span>구분선</span>
+          {dividerCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">
+              {dividerCount}
+            </span>
+          )}
+        </button>
+
+        <div className="hidden xl:flex items-center gap-3 text-[11px] text-slate-500">
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-500" />정상</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-amber-500" />주의</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-rose-500" />지연</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rotate-45 bg-indigo-600 inline-block" />기점</span>
+        </div>
+
+        <div className="flex items-center gap-2 ml-auto">
+          {cascadedCount > 0 && (
+            <button
+              onClick={clearCascade}
+              className="text-xs font-semibold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-lg border border-rose-200 transition-colors"
+            >
+              연쇄 하이라이트 지우기
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleGanttExpanded}
+            aria-pressed={ganttExpanded}
+            aria-label={ganttExpanded ? '간트 화면 축소' : '간트 화면 전체 확대'}
+            title={ganttExpanded ? '요약 카드가 있는 기본 크기로 축소' : '간트 영역만 화면 전체로 확대'}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+              ganttExpanded
+                ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700 shadow-xs'
+                : 'bg-white text-slate-700 border-slate-200 hover:text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50/50'
+            }`}
+          >
+            {ganttExpanded ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>화면 축소</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-3.5 h-3.5 text-indigo-600" />
+                <span>전체 확대</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
       <DividerManagerModal
         isOpen={isDividerModalOpen}

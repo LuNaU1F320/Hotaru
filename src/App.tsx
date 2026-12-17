@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useMilestoneStore } from './store/useMilestoneStore';
+import { useMilestoneStore, isGanttFullView } from './store/useMilestoneStore';
 import { useUpdaterStore } from './store/useUpdaterStore';
 import { ProfileSetupScreen } from './components/onboarding/ProfileSetupScreen';
 import { ProjectHubScreen } from './components/hub/ProjectHubScreen';
@@ -41,7 +41,8 @@ function startDefaultServer(): Promise<void> {
 }
 
 export const App: React.FC = () => {
-  const { currentView, workspaceView, initApp } = useMilestoneStore();
+  const { currentView, workspaceView, ganttExpanded, initApp } = useMilestoneStore();
+  const isGanttExpanded = isGanttFullView(workspaceView, ganttExpanded);
   const {
     isOpen: isUpdateOpen,
     currentVersion,
@@ -99,8 +100,14 @@ export const App: React.FC = () => {
         />
         <SimulationBanner />
 
-        <main className="flex-1 min-h-0 max-w-[1800px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5">
-          <KpiDashboard />
+        <main
+          className={
+            isGanttExpanded
+              ? 'flex-1 min-h-0 w-full flex flex-col'
+              : 'flex-1 min-h-0 max-w-[1800px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col gap-5'
+          }
+        >
+          {!isGanttExpanded && <KpiDashboard />}
           {workspaceView === 'kanban' ? (
             <KanbanBoard onOpenAddModal={openAddModal} />
           ) : (
