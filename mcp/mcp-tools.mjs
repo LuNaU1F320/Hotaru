@@ -326,6 +326,7 @@ export function registerHotaruMcpTools(server, backend) {
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional().default('on_track'),
         stage: stageSchema.optional().describe('칸반 단계. 생략 시 진행률·일정으로 추정'),
         phase: phaseSchema.optional().describe('태스크 단계 (prototype/alpha/beta/release)'),
+        ganttOrder: z.number().finite().optional().describe('간트 행 정렬 키 (숫자 오름차순)'),
         isDiamond: z.boolean().optional().default(false),
         predecessors: z.array(z.string()).optional().default([]),
         briefing: z.string().optional().default('').describe('작업 브리핑 및 핵심 목표'),
@@ -419,7 +420,59 @@ export function registerHotaruMcpTools(server, backend) {
     }
   );
 
-  // 5-0. reorder_milestones
+  // 5-0. rename_milestone
+  server.registerTool(
+    'rename_milestone',
+    {
+      title: 'Rename Milestone ID',
+      description: '마일스톤(태스크)의 ID/번호를 변경합니다. 다른 마일스톤의 선행 의존성(predecessors)과 공유된 계획 문서 스냅샷 키도 자동으로 함께 갱신합니다.',
+      inputSchema: {
+        milestoneId: z.string().describe('현재 마일스톤 ID (예: "M1")'),
+        newId: z.string().min(1).describe('변경할 새 마일스톤 ID (예: "P1", "UI-01"; 공백/|/\\/ 불가, 40자 이하)'),
+        room: roomSchema
+      }
+    },
+    async ({ milestoneId, newId, room }) => {
+      try {
+        const res = await runInRoom(room, () => backend.renameMilestone(milestoneId, newId));
+        if (!res.changed) {
+          return okResult(`마일스톤 ID가 이미 '${res.newId}'여서 변경 사항이 없습니다.`, res);
+        }
+        return okResult(
+          `마일스톤 ID 변경 완료: [${res.oldId}] → [${res.newId}] (선행 참조 ${res.updatedPredecessorCount}건, 계획 문서 스냅샷 ${res.movedPlanDocCount}건 갱신).`,
+          res
+        );
+      } catch (err) {
+        return errResult(`마일스톤 ID 변경 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 5-0b. delete_milestone
+  server.registerTool(
+    'delete_milestone',
+    {
+      title: 'Delete Milestone',
+      description: '마일스톤(태스크)을 삭제합니다. 다른 마일스톤의 선행 의존성(predecessors) 참조와 공유된 계획 문서 스냅샷도 함께 정리합니다. GitHub/Notion 원격 항목은 삭제하거나 닫지 않습니다.',
+      inputSchema: {
+        milestoneId: z.string().describe('삭제할 마일스톤 ID (예: "M3")'),
+        room: roomSchema
+      }
+    },
+    async ({ milestoneId, room }) => {
+      try {
+        const res = await runInRoom(room, () => backend.deleteMilestone(milestoneId));
+        return okResult(
+          `마일스톤 [${res.deletedId}] 삭제 완료 (남은 마일스톤 ${res.remaining}개, 선행 참조 정리 ${res.updatedPredecessorCount}건, 계획 문서 스냅샷 삭제 ${res.removedPlanDocCount}건).`,
+          res
+        );
+      } catch (err) {
+        return errResult(`마일스톤 삭제 실패: ${err.message}`);
+      }
+    }
+  );
+
+  // 5-0c. reorder_milestones
   server.registerTool(
     'reorder_milestones',
     {

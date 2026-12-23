@@ -82,6 +82,12 @@ const remoteBackend = {
   async updateMilestone(milestoneId, patch) {
     return bridgeRequest(`/api/milestones/${encodeURIComponent(milestoneId)}`, 'PATCH', patch);
   },
+  async renameMilestone(milestoneId, newId) {
+    return bridgeRequest(`/api/milestones/${encodeURIComponent(milestoneId)}/rename`, 'POST', { newId });
+  },
+  async deleteMilestone(milestoneId) {
+    return bridgeRequest(`/api/milestones/${encodeURIComponent(milestoneId)}`, 'DELETE');
+  },
   async reorderMilestones(args) {
     return bridgeRequest('/api/milestones/reorder', 'POST', args);
   },

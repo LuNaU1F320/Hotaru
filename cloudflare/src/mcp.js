@@ -297,6 +297,48 @@ function registerWorkerMcpTools(server, backend, listProjects) {
   );
 
   server.registerTool(
+    'rename_milestone',
+    {
+      title: 'Rename Milestone ID',
+      description: '마일스톤(태스크) ID/번호를 변경하고 선행 의존성 참조와 계획 문서 스냅샷 키를 함께 갱신합니다.',
+      inputSchema: {
+        milestoneId: z.string(),
+        newId: z.string().min(1)
+      }
+    },
+    async ({ milestoneId, newId }) => {
+      try {
+        const res = await backend.renameMilestone(milestoneId, newId);
+        return okResult(
+          res.changed ? `마일스톤 ID 변경 완료: '${res.oldId}' → '${res.newId}'` : `이미 '${res.newId}' ID여서 변경 사항이 없습니다.`,
+          res
+        );
+      } catch (err) {
+        return errResult(`마일스톤 ID 변경 실패: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
+    'delete_milestone',
+    {
+      title: 'Delete Milestone',
+      description: '마일스톤(태스크)을 삭제하고 선행 의존성 참조와 계획 문서 스냅샷을 함께 정리합니다.',
+      inputSchema: {
+        milestoneId: z.string()
+      }
+    },
+    async ({ milestoneId }) => {
+      try {
+        const res = await backend.deleteMilestone(milestoneId);
+        return okResult(`마일스톤 '${res.deletedId}' 삭제 완료 (남은 마일스톤 ${res.remaining}건)`, res);
+      } catch (err) {
+        return errResult(`마일스톤 삭제 실패: ${err.message}`);
+      }
+    }
+  );
+
+  server.registerTool(
     'reorder_milestones',
     {
       title: 'Reorder Milestones',

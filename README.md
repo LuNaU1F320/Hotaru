@@ -125,6 +125,7 @@ Cloudflare 상시 서버를 배포했다면 별도 앱 설치나 추가 호스�
 | `list_projects` | 현재 서버에 등록된 프로젝트(방) 목록과 기본 방 조회 |
 | `list_milestones` | 마일스톤 목록 조회 (`room` 지정 가능) |
 | `create_milestone` / `update_milestone` | 마일스톤 생성 · 수정 (후속 일정 자동 조정 포함) |
+| `rename_milestone` / `delete_milestone` | 마일스톤 ID(번호) 변경 · 삭제 (선행 의존성 · 계획 문서 스냅샷 정리 포함) |
 | `reorder_milestones` | 간트 행 순서 변경 (상하 이동 · 전체 재정렬) |
 | `manage_subtasks` / `manage_blockers` | 서브태스크 · 블로커 관리 |
 | `simulate_schedule_shift` | 일정 변경 영향 시뮬레이션 |

@@ -64,9 +64,17 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await stdioClient.connect(stdioTransport);
 
     const tools = await stdioClient.listTools();
-    expect(tools.tools).toHaveLength(17);
+    expect(tools.tools).toHaveLength(19);
     expect(tools.tools.map((t) => t.name)).toEqual(
-      expect.arrayContaining(['list_projects', 'list_dividers', 'manage_dividers', 'send_discord_notification', 'set_task_notification'])
+      expect.arrayContaining([
+        'list_projects',
+        'list_dividers',
+        'manage_dividers',
+        'rename_milestone',
+        'delete_milestone',
+        'send_discord_notification',
+        'set_task_notification'
+      ])
     );
 
     // Verify timeline divider CRUD over Stdio MCP
@@ -311,7 +319,7 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     await httpClient.connect(httpTransport);
 
     const httpTools = await httpClient.listTools();
-    expect(httpTools.tools).toHaveLength(17);
+    expect(httpTools.tools).toHaveLength(19);
 
     const reorderFull: any = await httpClient.callTool({
       name: 'reorder_milestones',
@@ -319,6 +327,19 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     });
     expect(reorderFull.isError).toBeFalsy();
     expect(reorderFull.content[0].text).toContain('M2 → M3 → M1');
+
+    const reorderNoop: any = await httpClient.callTool({
+      name: 'reorder_milestones',
+      arguments: { orderedIds: ['M2', 'M3', 'M1'] }
+    });
+    expect(reorderNoop.isError).toBeFalsy();
+    expect(reorderNoop.content[0].text).toContain('변경 사항이 없습니다');
+
+    const reorderMixed: any = await httpClient.callTool({
+      name: 'reorder_milestones',
+      arguments: { milestoneId: 'M1', orderedIds: ['M2', 'M3', 'M1'] }
+    });
+    expect(reorderMixed.isError).toBe(true);
 
     const clearPhase: any = await httpClient.callTool({
       name: 'update_milestone',
@@ -347,6 +368,77 @@ describe('Sync Server & Dual-Transport MCP E2E', () => {
     Y.applyUpdate(afterDoc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));
     expect(afterDoc.getMap('planDocs').has('M1|plan.md')).toBe(false);
     afterDoc.destroy();
+
+    // rename_milestone & delete_milestone E2E (including predecessor updates, planDocs migration/cleanup, and validation)
+    const patchIdGuard = await fetch(`http://127.0.0.1:${port}/api/milestones/M1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'M1-BAD' })
+    });
+    expect(patchIdGuard.status).toBe(400);
+
+    await httpClient.callTool({
+      name: 'link_plan_doc',
+      arguments: { milestoneId: 'M1', repoRoot: tmpDataDir, path: 'plan.md', shareBody: true }
+    });
+
+    const dupRename: any = await httpClient.callTool({
+      name: 'rename_milestone',
+      arguments: { milestoneId: 'M1', newId: 'M2' }
+    });
+    expect(dupRename.isError).toBe(true);
+
+    const badCharRename: any = await httpClient.callTool({
+      name: 'rename_milestone',
+      arguments: { milestoneId: 'M1', newId: 'M 1/bad' }
+    });
+    expect(badCharRename.isError).toBe(true);
+
+    const renameRes: any = await httpClient.callTool({
+      name: 'rename_milestone',
+      arguments: { milestoneId: 'M1', newId: 'P1' }
+    });
+    expect(renameRes.isError, JSON.stringify(renameRes.content)).toBeFalsy();
+    expect(renameRes.content[0].text).toContain('[M1] → [P1]');
+    expect(renameRes.content[0].text).toContain('선행 참조 1건');
+    expect(renameRes.content[0].text).toContain('계획 문서 스냅샷 1건');
+
+    const afterRename = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(afterRename.milestones.some((m: any) => m.id === 'M1')).toBe(false);
+    expect(afterRename.milestones.some((m: any) => m.id === 'P1')).toBe(true);
+    expect(afterRename.milestones.find((m: any) => m.id === 'M2').predecessors).toEqual(['P1']);
+
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const renamedDoc = new Y.Doc();
+    Y.applyUpdate(renamedDoc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));
+    expect(renamedDoc.getMap('planDocs').has('M1|plan.md')).toBe(false);
+    expect(renamedDoc.getMap<any>('planDocs').get('P1|plan.md')?.body).toBe('# 계획\n- [x] 완료\n');
+    renamedDoc.destroy();
+
+    const deleteMissing: any = await httpClient.callTool({
+      name: 'delete_milestone',
+      arguments: { milestoneId: 'NOPE' }
+    });
+    expect(deleteMissing.isError).toBe(true);
+
+    const deleteRes: any = await httpClient.callTool({
+      name: 'delete_milestone',
+      arguments: { milestoneId: 'P1' }
+    });
+    expect(deleteRes.isError, JSON.stringify(deleteRes.content)).toBeFalsy();
+    expect(deleteRes.content[0].text).toContain('남은 마일스톤 2개');
+    expect(deleteRes.content[0].text).toContain('선행 참조 정리 1건');
+    expect(deleteRes.content[0].text).toContain('계획 문서 스냅샷 삭제 1건');
+
+    const afterDelete = await fetch(`http://127.0.0.1:${port}/api/milestones`).then(r => r.json());
+    expect(afterDelete.milestones.map((m: any) => m.id)).toEqual(['M2', 'M3']);
+    expect(afterDelete.milestones.find((m: any) => m.id === 'M2').predecessors).toEqual([]);
+
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const deletedDoc = new Y.Doc();
+    Y.applyUpdate(deletedDoc, fs.readFileSync(path.join(tmpDataDir, 'hotaru-v3.bin')));
+    expect(deletedDoc.getMap('planDocs').has('P1|plan.md')).toBe(false);
+    deletedDoc.destroy();
 
     await httpClient.close();
   }, 20000);

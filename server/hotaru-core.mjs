@@ -176,6 +176,18 @@ export function propagateCascade(milestones, sourceIds, preChangeDates) {
   return cascadeEffects;
 }
 
+// --- Milestone ID validation (keep in sync with validateMilestoneId in src/utils/milestoneId.ts) ---
+export function validateMilestoneId(raw, existingIds = [], ignoreId) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return 'ID를 입력하세요.';
+  if (trimmed.length > 40) return 'ID는 40자 이하로 입력하세요.';
+  if (/[\s|/\\]/.test(trimmed)) return 'ID에는 공백, |, /, \\ 문자를 사용할 수 없습니다.';
+  if (existingIds.some(id => id !== ignoreId && id === trimmed)) {
+    return `'${trimmed}' ID는 이미 사용 중입니다.`;
+  }
+  return null;
+}
+
 // --- Workflow stage (Kanban columns) ---
 export const MILESTONE_STAGES = ['todo', 'in_progress', 'review', 'done'];
 

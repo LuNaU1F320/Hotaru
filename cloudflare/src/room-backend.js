@@ -29,7 +29,8 @@ import {
   pushSelectedToNotionOnServer,
   resolveOwnersPatch,
   sortByGanttOrder,
-  syncGitHubOnServer
+  syncGitHubOnServer,
+  validateMilestoneId
 } from './shared/hotaru-core.mjs';
 import {
   DISCORD_EVENTS,
@@ -418,6 +419,9 @@ export function createRoomBackend(roomDO) {
       }
       assertValidStage(patch.stage);
       assertValidPhase(patch.phase);
+      if ('id' in patch && patch.id !== undefined && String(patch.id).trim() !== milestoneId) {
+        throw new Error('마일스톤 ID는 update_milestone으로 변경할 수 없습니다. rename_milestone(또는 POST /api/milestones/:id/rename)을 사용하세요.');
+      }
       if (patch.predecessors) {
         for (const pId of patch.predecessors) {
           if (!cloned.some(m => m.id === pId)) throw new Error(`선행 마일스톤 '${pId}'가 존재하지 않습니다.`);
@@ -427,7 +431,7 @@ export function createRoomBackend(roomDO) {
       }
       const preDates = {};
       cloned.forEach(m => { preDates[m.id] = { startDate: m.startDate, endDate: m.endDate }; });
-      const { autoCascade = true, ...fields } = patch;
+      const { autoCascade = true, id: _ignoredId, ...fields } = patch;
       const cleanPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
       const clearPhase = cleanPatch.phase === null;
       if (clearPhase) delete cleanPatch.phase;
@@ -449,6 +453,9 @@ export function createRoomBackend(roomDO) {
       const milestones = getMilestones();
       const now = new Date().toISOString();
       if (Array.isArray(orderedIds)) {
+        if (milestoneId !== undefined || beforeId !== undefined || targetIndex !== undefined || deltaRows !== undefined) {
+          throw new Error('orderedIds는 milestoneId/beforeId/targetIndex/deltaRows와 함께 지정할 수 없습니다.');
+        }
         if (orderedIds.length === 0) throw new Error('orderedIds는 비어 있을 수 없습니다.');
         const seen = new Set();
         const byId = new Map(milestones.map(m => [m.id, m]));
@@ -458,12 +465,15 @@ export function createRoomBackend(roomDO) {
           seen.add(id);
         }
         const arranged = [...orderedIds.map(id => byId.get(id)), ...milestones.filter(m => !seen.has(m.id))];
+        let anyChanged = false;
         const next = arranged.map((m, i) => {
           const nextOrder = (i + 1) * GANTT_ORDER_STEP;
           const prevIdx = milestones.findIndex(item => item.id === m.id);
           const changed = prevIdx !== i || m.ganttOrder !== nextOrder;
+          if (changed) anyChanged = true;
           return changed ? { ...m, ganttOrder: nextOrder, updatedAt: now } : m;
         });
+        if (!anyChanged) return { changed: false, milestones };
         return { changed: true, milestones: replaceMilestonesInDoc(next) };
       }
 
@@ -490,13 +500,107 @@ export function createRoomBackend(roomDO) {
       return { changed: true, milestones: replaceMilestonesInDoc(reordered) };
     },
 
+    async renameMilestone(oldId, newId) {
+      const milestones = getMilestones();
+      const target = milestones.find(m => m.id === oldId);
+      if (!target) {
+        throw new Error(`마일스톤 '${oldId}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ') || '없음'}`);
+      }
+      const trimmed = String(newId ?? '').trim();
+      const validationError = validateMilestoneId(trimmed, milestones.map(m => m.id), oldId);
+      if (validationError) throw new Error(validationError);
+      if (trimmed === oldId) {
+        return { changed: false, oldId, newId: oldId, milestone: target, updatedPredecessorCount: 0, movedPlanDocCount: 0 };
+      }
+
+      const now = new Date().toISOString();
+      const changedMilestones = [];
+      let updatedPredecessorCount = 0;
+      for (const m of milestones) {
+        const preds = m.predecessors || [];
+        const hasRef = preds.includes(oldId);
+        const nextPreds = hasRef ? preds.map(p => (p === oldId ? trimmed : p)) : preds;
+        if (m.id === oldId) {
+          changedMilestones.push({ ...m, id: trimmed, predecessors: nextPreds, updatedAt: now });
+        } else if (hasRef) {
+          updatedPredecessorCount += 1;
+          changedMilestones.push({ ...m, predecessors: nextPreds, updatedAt: now });
+        }
+      }
+
+      roomDO.loadDoc();
+      const yMilestones = roomDO.doc.getMap('milestones');
+      const yPlanDocs = roomDO.doc.getMap('planDocs');
+      const oldPrefix = `${oldId}|`;
+      let movedPlanDocCount = 0;
+
+      roomDO.doc.transact(() => {
+        yMilestones.delete(oldId);
+        writeMilestones(Y, yMilestones, changedMilestones, { removeMissing: false });
+        const moves = [];
+        yPlanDocs.forEach((value, key) => {
+          if (key.startsWith(oldPrefix)) moves.push([key, value]);
+        });
+        for (const [key, value] of moves) {
+          yPlanDocs.delete(key);
+          yPlanDocs.set(`${trimmed}|${key.slice(oldPrefix.length)}`, value);
+          movedPlanDocCount += 1;
+        }
+      });
+
+      const saved = getMilestones();
+      return {
+        changed: true,
+        oldId,
+        newId: trimmed,
+        milestone: saved.find(m => m.id === trimmed) || changedMilestones.find(m => m.id === trimmed),
+        updatedPredecessorCount,
+        movedPlanDocCount
+      };
+    },
+
     async deleteMilestone(milestoneId) {
       const milestones = getMilestones();
-      const filtered = milestones
-        .filter(m => m.id !== milestoneId)
-        .map(m => ({ ...m, predecessors: (m.predecessors || []).filter(p => p !== milestoneId) }));
-      replaceMilestonesInDoc(filtered);
-      return { deletedId: milestoneId, remaining: filtered.length };
+      if (!milestones.some(m => m.id === milestoneId)) {
+        throw new Error(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 유효한 ID: ${milestones.map(m => m.id).join(', ') || '없음'}`);
+      }
+      const now = new Date().toISOString();
+      const updatedPredecessors = [];
+      for (const m of milestones) {
+        if (m.id === milestoneId) continue;
+        const preds = m.predecessors || [];
+        if (preds.includes(milestoneId)) {
+          updatedPredecessors.push({ ...m, predecessors: preds.filter(p => p !== milestoneId), updatedAt: now });
+        }
+      }
+
+      roomDO.loadDoc();
+      const yMilestones = roomDO.doc.getMap('milestones');
+      const yPlanDocs = roomDO.doc.getMap('planDocs');
+      const prefix = `${milestoneId}|`;
+      let removedPlanDocCount = 0;
+
+      roomDO.doc.transact(() => {
+        yMilestones.delete(milestoneId);
+        if (updatedPredecessors.length > 0) {
+          writeMilestones(Y, yMilestones, updatedPredecessors, { removeMissing: false });
+        }
+        const keysToDelete = [];
+        yPlanDocs.forEach((_, key) => {
+          if (key.startsWith(prefix)) keysToDelete.push(key);
+        });
+        for (const key of keysToDelete) {
+          yPlanDocs.delete(key);
+          removedPlanDocCount += 1;
+        }
+      });
+
+      return {
+        deletedId: milestoneId,
+        remaining: getMilestones().length,
+        updatedPredecessorCount: updatedPredecessors.length,
+        removedPlanDocCount
+      };
     },
 
     async manageSubtask({ milestoneId, action, subtaskId, title, done }) {

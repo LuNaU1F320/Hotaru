@@ -200,6 +200,12 @@ export class RoomDO extends DurableObject {
         const body = await this.readJson(request);
         return Response.json(await this.backend.simulateShift(body.milestoneId, Number(body.deltaDays || 0), body.mode || 'move'));
       }
+      const renameMatch = pathname.match(/^\/api\/milestones\/([^/]+)\/rename$/);
+      if (renameMatch && method === 'POST') {
+        const oldId = decodeURIComponent(renameMatch[1]);
+        const body = await this.readJson(request);
+        return Response.json(await this.backend.renameMilestone(oldId, body.newId));
+      }
       const milestoneMatch = pathname.match(/^\/api\/milestones\/([^/]+)$/);
       if (milestoneMatch) {
         const id = decodeURIComponent(milestoneMatch[1]);
