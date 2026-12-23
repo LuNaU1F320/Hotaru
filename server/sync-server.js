@@ -655,6 +655,7 @@ const backend = {
       predecessors: preds,
       ...(input.stage ? { stage: input.stage } : {}),
       ...(input.phase ? { phase: input.phase } : {}),
+      ...(typeof input.category === 'string' && input.category.trim() ? { category: input.category.trim() } : {}),
       ...(typeof input.ganttOrder === 'number' && Number.isFinite(input.ganttOrder) ? { ganttOrder: input.ganttOrder } : {}),
       briefing: input.briefing || '',
       subtasks: [{ id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title: '세부 실행 계획 수립', done: false }],
@@ -776,6 +777,9 @@ const backend = {
     const cleanPatch = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
     const clearPhase = cleanPatch.phase === null;
     if (clearPhase) delete cleanPatch.phase;
+    const clearCategory = cleanPatch.category === null || (typeof cleanPatch.category === 'string' && !cleanPatch.category.trim());
+    if (clearCategory) delete cleanPatch.category;
+    else if (typeof cleanPatch.category === 'string') cleanPatch.category = cleanPatch.category.trim();
     const resolvedOwners = resolveOwnersPatch(cloned[idx], cleanPatch);
     let nextMilestone = {
       ...cloned[idx],
@@ -783,6 +787,7 @@ const backend = {
       updatedAt: new Date().toISOString()
     };
     if (clearPhase) delete nextMilestone.phase;
+    if (clearCategory) delete nextMilestone.category;
     if (resolvedOwners) nextMilestone = applyOwnersFields(nextMilestone, resolvedOwners);
     cloned[idx] = nextMilestone;
 

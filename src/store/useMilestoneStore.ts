@@ -233,6 +233,8 @@ interface MilestoneStoreState {
   addTeamMember: (member: TeamMember) => void;
   updateTeamMember: (oldName: string, updated: TeamMember) => void;
   deleteTeamMember: (name: string) => void;
+  addCustomCategory: (name: string) => void;
+  deleteCustomCategory: (name: string) => void;
 
   // Timeline Vertical Dividers
   addDivider: (input: { label?: string; date: string; color?: string; preset?: DividerPreset; id?: string }) => TimelineDivider | null;
@@ -678,6 +680,7 @@ const PROJECT_META_KEYS = [
   'description',
   'targetLaunchDate',
   'dividers',
+  'customCategories',
   'members',
   'createdAt',
   'sharePlanDocBodyByDefault'
@@ -689,6 +692,7 @@ function projectMetaEntries(project: ProjectData): Record<(typeof PROJECT_META_K
     description: project.description,
     targetLaunchDate: project.targetLaunchDate,
     dividers: JSON.stringify(project.dividers || []),
+    customCategories: JSON.stringify(project.customCategories || []),
     members: JSON.stringify(project.members),
     createdAt: project.createdAt,
     sharePlanDocBodyByDefault: project.settings?.sharePlanDocBodyByDefault ? 'true' : 'false'
@@ -737,6 +741,17 @@ function readRemoteProjectMeta(baseSettings?: ProjectSettings): Partial<ProjectD
     const rawDividers = yMetaMap.get('dividers');
     if (typeof rawDividers === 'string') {
       meta.dividers = sanitizeDividers(JSON.parse(rawDividers));
+    }
+  } catch {}
+  try {
+    const rawCategories = yMetaMap.get('customCategories');
+    if (typeof rawCategories === 'string') {
+      const parsed = JSON.parse(rawCategories);
+      if (Array.isArray(parsed)) {
+        meta.customCategories = Array.from(
+          new Set(parsed.filter((c): c is string => typeof c === 'string' && Boolean(c.trim())).map(c => c.trim().slice(0, 60)))
+        ).slice(0, 100);
+      }
     }
   } catch {}
   try {
@@ -2006,6 +2021,38 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     if (currentProject.members.some(m => m.name === member.name)) return;
     const newMembers = [...currentProject.members, member];
     get().updateProjectMeta({ members: newMembers });
+  },
+
+  addCustomCategory: (name: string) => {
+    const { currentProject } = get();
+    const trimmed = name.trim();
+    if (!currentProject || !trimmed) return;
+    const current = currentProject.customCategories || [];
+    if (current.includes(trimmed)) return;
+    get().updateProjectMeta({ customCategories: [...current, trimmed] });
+  },
+
+  deleteCustomCategory: (name: string) => {
+    const { currentProject, milestones, filterFeature } = get();
+    if (!currentProject) return;
+    const nextCustom = (currentProject.customCategories || []).filter(c => c !== name);
+    const hasAffectedMilestone = milestones.some(m => m.category?.trim() === name);
+    const nextMilestones = hasAffectedMilestone
+      ? milestones.map(m => {
+          if (m.category?.trim() !== name) return m;
+          const copy = { ...m, updatedAt: new Date().toISOString() };
+          delete copy.category;
+          return copy;
+        })
+      : undefined;
+
+    get().updateProjectMeta({
+      customCategories: nextCustom,
+      ...(nextMilestones ? { milestones: nextMilestones } : {})
+    });
+    if (filterFeature === name) {
+      set({ filterFeature: 'all' });
+    }
   },
 
   updateTeamMember: (oldName: string, updated: TeamMember) => {

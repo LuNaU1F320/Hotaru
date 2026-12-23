@@ -302,6 +302,8 @@ export interface ProjectData {
   targetLaunchDate: string; // YYYY-MM-DD
   /** Vertical date checkpoint lines shown on the Gantt timeline. */
   dividers?: TimelineDivider[];
+  /** Custom feature categories added by the user for this project. */
+  customCategories?: string[];
   members: TeamMember[];
   milestones: Milestone[];
   settings: ProjectSettings;

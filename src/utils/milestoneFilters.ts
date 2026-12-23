@@ -9,6 +9,19 @@ export const MILESTONE_CATEGORIES = [
   'QA/릴리즈'
 ] as const;
 
+export function getCategoryOptions(milestones: Milestone[], customCategories: string[] = []): string[] {
+  const set = new Set<string>(MILESTONE_CATEGORIES);
+  for (const cat of customCategories) {
+    const trimmed = cat.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  for (const m of milestones) {
+    const trimmed = m.category?.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return Array.from(set);
+}
+
 export function inferMilestoneCategory(m: Milestone): string {
   if (m.category && m.category.trim()) return m.category.trim();
   const title = (m.title || '').toLowerCase();
@@ -45,10 +58,14 @@ export function getUniqueOwners(milestones: Milestone[]): string[] {
   return Array.from(set);
 }
 
-export function getUniqueCategories(milestones: Milestone[]): string[] {
+export function getUniqueCategories(milestones: Milestone[], customCategories: string[] = []): string[] {
   const set = new Set<string>();
   for (const m of milestones) {
     set.add(inferMilestoneCategory(m));
+  }
+  for (const cat of customCategories) {
+    const trimmed = cat.trim();
+    if (trimmed) set.add(trimmed);
   }
   return Array.from(set);
 }

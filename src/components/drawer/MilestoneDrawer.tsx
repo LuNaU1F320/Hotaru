@@ -10,7 +10,7 @@ import { DiscordTaskSection } from './DiscordTaskSection';
 import { MilestoneStage, MilestoneStatus } from '../../types/milestone';
 import { STAGES, getMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
-import { MILESTONE_CATEGORIES, inferMilestoneCategory } from '../../utils/milestoneFilters';
+import { getCategoryOptions, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { getMilestoneOwners, UNASSIGNED_OWNER } from '../../utils/milestoneOwners';
 import { openExternalUrl } from '../../utils/externalLink';
 import { OwnersPicker } from '../common/OwnersPicker';
@@ -24,6 +24,7 @@ export const MilestoneDrawer: React.FC = () => {
     cascadeInfo,
     closeDrawer,
     updateMilestone,
+    addCustomCategory,
     renameMilestoneId,
     deleteMilestone,
     addTeamMember,
@@ -39,15 +40,21 @@ export const MilestoneDrawer: React.FC = () => {
   const [isAddingMember, setIsAddingMember] = useState(false);
   const [draftId, setDraftId] = useState('');
   const [idError, setIdError] = useState<string | null>(null);
+  const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [customCategory, setCustomCategory] = useState('');
 
   useEffect(() => {
     setDraftId(selectedId || '');
     setIdError(null);
+    setIsCustomCategory(false);
+    setCustomCategory('');
   }, [selectedId]);
 
   if (!selectedId) return null;
   const milestone = milestones.find(m => m.id === selectedId);
   if (!milestone) return null;
+
+  const categoryOptions = getCategoryOptions(milestones, currentProject?.customCategories);
 
   const commitIdRename = () => {
     const trimmed = draftId.trim();
@@ -247,14 +254,76 @@ export const MilestoneDrawer: React.FC = () => {
                   기능
                 </label>
                 <select
-                  value={inferMilestoneCategory(milestone)}
-                  onChange={(e) => updateMilestone(milestone.id, { category: e.target.value })}
+                  value={isCustomCategory ? '__custom__' : inferMilestoneCategory(milestone)}
+                  onChange={(e) => {
+                    if (e.target.value === '__custom__') {
+                      setIsCustomCategory(true);
+                      setCustomCategory(milestone.category?.trim() || '');
+                    } else {
+                      setIsCustomCategory(false);
+                      updateMilestone(milestone.id, { category: e.target.value });
+                    }
+                  }}
                   className="w-full min-w-0 px-2.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                 >
-                  {MILESTONE_CATEGORIES.map(cat => (
+                  {categoryOptions.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
+                  <option value="__custom__">직접 입력...</option>
                 </select>
+                {isCustomCategory && (
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={customCategory}
+                      onChange={(e) => setCustomCategory(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const trimmed = customCategory.trim();
+                          if (trimmed) {
+                            addCustomCategory(trimmed);
+                            updateMilestone(milestone.id, { category: trimmed });
+                            setIsCustomCategory(false);
+                          }
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setIsCustomCategory(false);
+                          setCustomCategory('');
+                        }
+                      }}
+                      placeholder="기능 직접 입력..."
+                      autoFocus
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const trimmed = customCategory.trim();
+                        if (trimmed) {
+                          addCustomCategory(trimmed);
+                          updateMilestone(milestone.id, { category: trimmed });
+                          setIsCustomCategory(false);
+                        }
+                      }}
+                      disabled={!customCategory.trim()}
+                      className="px-2.5 py-1.5 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 rounded-xl shrink-0"
+                    >
+                      적용
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCustomCategory(false);
+                        setCustomCategory('');
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl shrink-0"
+                      title="취소"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="min-w-0">

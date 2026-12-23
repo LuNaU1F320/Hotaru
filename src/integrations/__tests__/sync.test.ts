@@ -30,7 +30,7 @@ import {
   fetchLinkedGitHubIssue,
   pushMilestoneToGitHub
 } from '../githubClient';
-import { getFilteredMilestones, inferMilestoneCategory } from '../../utils/milestoneFilters';
+import { getCategoryOptions, getFilteredMilestones, getUniqueCategories, inferMilestoneCategory } from '../../utils/milestoneFilters';
 import { Milestone } from '../../types/milestone';
 
 const baseMilestone = (overrides: Partial<Milestone> = {}): Milestone => ({
@@ -571,6 +571,20 @@ describe('Gantt milestone filtering (owner, feature, task)', () => {
     expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'at_risk' }).map(m => m.id)).toEqual(['M2']);
     expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'completed' }).map(m => m.id)).toEqual(['M1']);
     expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: 'all', filterTask: 'diamond' }).map(m => m.id)).toEqual(['M3']);
+  });
+
+  it('includes custom categories in options and unique filter list without duplicates', () => {
+    const list: Milestone[] = [
+      baseMilestone({ id: 'M1', title: '스킬 구현', owner: 'Alice', category: '전투 시스템' }),
+      baseMilestone({ id: 'M2', title: '타격감 조정', owner: 'Bob', category: ' 전투 시스템 ' }),
+      baseMilestone({ id: 'M3', title: '일반 작업', owner: 'Alice', category: '기능 개발' })
+    ];
+
+    const options = getCategoryOptions(list);
+    expect(options).toContain('전투 시스템');
+    expect(options.filter(c => c === '전투 시스템')).toHaveLength(1);
+    expect(getUniqueCategories(list)).toEqual(['전투 시스템', '기능 개발']);
+    expect(getFilteredMilestones(list, { searchQuery: '', filterOwner: 'all', filterFeature: '전투 시스템', filterTask: 'all' }).map(m => m.id)).toEqual(['M1', 'M2']);
   });
 });
 

@@ -155,7 +155,7 @@ export function registerHotaruMcpTools(server, backend) {
             if (format === 'json') return okResult(JSON.stringify(m, null, 2));
             const md = [
               `# [${m.id}] ${m.title}`,
-              `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${formatMilestoneOwners(m)} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}`,
+              `- **기간**: ${m.startDate} ~ ${m.endDate} | **담당**: ${formatMilestoneOwners(m)} | **상태**: ${m.status} | **칸반 단계**: ${STAGE_LABELS[deriveStage(m)]} | **태스크 단계**: ${m.phase ? PHASE_LABELS[m.phase] || m.phase : '미지정'}${m.category ? ` | **기능**: ${m.category}` : ''}`,
               `- **선행 작업**: ${(m.predecessors || []).join(', ') || '없음'}`,
               m.briefing ? `\n## 📝 작업 브리핑\n${m.briefing}` : '',
               `\n## ✅ 서브태스크 (${(m.subtasks || []).filter(s => s.done).length}/${(m.subtasks || []).length})`,
@@ -201,6 +201,7 @@ export function registerHotaruMcpTools(server, backend) {
         stage: stageSchema.optional().describe('칸반 단계 필터 (todo/in_progress/review/done)'),
         phase: z.enum([...MILESTONE_PHASES, 'unassigned']).optional().describe('태스크 단계 필터 (prototype/alpha/beta/release/unassigned)'),
         owner: z.string().optional().describe('담당자 이름(부분 일치)'),
+        category: z.string().optional().describe('기능(카테고리) 이름(부분 일치)'),
         hasActiveBlocker: z.boolean().optional().describe('미해결 블로커 존재 여부'),
         dueBefore: z.string().optional().describe('종료일 상한 (YYYY-MM-DD)'),
         dueAfter: z.string().optional().describe('시작일 하한 (YYYY-MM-DD)'),
@@ -222,6 +223,10 @@ export function registerHotaruMcpTools(server, backend) {
           if (filters.owner) {
             const q = filters.owner.toLowerCase();
             items = items.filter(m => getMilestoneOwners(m).some(o => o.toLowerCase().includes(q)));
+          }
+          if (filters.category) {
+            const q = filters.category.toLowerCase();
+            items = items.filter(m => (m.category || '').toLowerCase().includes(q));
           }
           if (filters.hasActiveBlocker !== undefined) {
             items = items.filter(m => {
@@ -327,6 +332,7 @@ export function registerHotaruMcpTools(server, backend) {
         stage: stageSchema.optional().describe('칸반 단계. 생략 시 진행률·일정으로 추정'),
         phase: phaseSchema.optional().describe('태스크 단계 (prototype/alpha/beta/release)'),
         ganttOrder: z.number().finite().optional().describe('간트 행 정렬 키 (숫자 오름차순)'),
+        category: z.string().optional().describe('기능(카테고리) 이름 (예: "기능 개발", "전투 시스템")'),
         isDiamond: z.boolean().optional().default(false),
         predecessors: z.array(z.string()).optional().default([]),
         briefing: z.string().optional().default('').describe('작업 브리핑 및 핵심 목표'),
@@ -395,6 +401,7 @@ export function registerHotaruMcpTools(server, backend) {
         status: z.enum(['on_track', 'at_risk', 'delayed']).optional(),
         stage: stageSchema.optional().describe('칸반 단계 (todo/in_progress/review/done)'),
         phase: phaseSchema.nullable().optional().describe('태스크 단계 (prototype/alpha/beta/release, null로 지정 시 해제)'),
+        category: z.string().nullable().optional().describe('기능(카테고리) 이름 (null로 지정 시 자동 추론으로 해제)'),
         ganttOrder: z.number().finite().optional().describe('간트 행 정렬 키 (숫자 오름차순)'),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -520,52 +527,55 @@ export function registerHotaruMcpTools(server, backend) {
         action: z.enum(['add', 'remove']).optional().default('add'),
         path: z.string().describe('저장소 기준 상대 경로, 슬래시 사용 (예: "docs/plan.md")'),
         repoRoot: z.string().optional().describe('저장소 루트 절대 경로. 생략 시 HOTARU_REPO_ROOT 환경변수 사용'),
-        shareBody: z.boolean().optional().default(false).describe('본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷). 기본값 false')
+        shareBody: z.boolean().optional().default(false).describe('본문을 팀 동기화 서버에 공유(읽기 전용 스냅샷). 기본값 false'),
+        room: roomSchema
       }
     },
-    async ({ milestoneId, action, path: relPath, repoRoot, shareBody }) => {
+    async ({ milestoneId, action, path: relPath, repoRoot, shareBody, room }) => {
       try {
-        const milestones = await backend.listMilestones();
-        const target = milestones.find(m => m.id === milestoneId);
-        if (!target) {
-          return errResult(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 사용 가능한 ID: ${milestones.map(x => x.id).join(', ') || '없음'}`);
-        }
-        // Same precedence as the app's getPlanDocLinks: planDocs wins, legacy planDoc is the fallback.
-        const current = target.planDocs ?? (target.planDoc ? [target.planDoc] : []);
-        const normalizedPath = String(relPath).replace(/\\/g, '/');
-        const others = current.filter(l => l.path !== normalizedPath);
-
-        let next;
-        let label;
-        let snapshot = null;
-        if (action === 'remove') {
-          if (others.length === current.length) {
-            return errResult(`[${milestoneId}]에 연결되지 않은 문서입니다: ${normalizedPath}`);
+        return await runInRoom(room, async () => {
+          const milestones = await backend.listMilestones();
+          const target = milestones.find(m => m.id === milestoneId);
+          if (!target) {
+            return errResult(`마일스톤 '${milestoneId}'를 찾을 수 없습니다. 사용 가능한 ID: ${milestones.map(x => x.id).join(', ') || '없음'}`);
           }
-          next = others;
-          label = '해제';
-        } else {
-          const root = repoRoot || process.env.HOTARU_REPO_ROOT || process.env.HORIZON_REPO_ROOT;
-          const link = buildPlanDocLinkFromFile({
-            repoRoot: root,
-            relativePath: normalizedPath,
-            shareBody,
-            ...(await backend.getCurrentUserName?.().then(n => (n ? { author: n } : {})) ?? {})
-          });
-          if (shareBody) snapshot = buildPlanDocSnapshot(link, root);
-          next = [...others, link];
-          label = others.length === current.length ? '연결' : '갱신';
-        }
+          // Same precedence as the app's getPlanDocLinks: planDocs wins, legacy planDoc is the fallback.
+          const current = target.planDocs ?? (target.planDoc ? [target.planDoc] : []);
+          const normalizedPath = String(relPath).replace(/\\/g, '/');
+          const others = current.filter(l => l.path !== normalizedPath);
 
-        const res = await backend.updateMilestone(milestoneId, { planDocs: next });
-        await backend.setPlanDocSnapshot(milestoneId, normalizedPath, snapshot);
-        const saved = res.milestone?.planDocs ?? next;
-        const entry = saved.find(l => l.path === normalizedPath);
-        const progress = entry ? `${entry.checkedCount}/${entry.totalCount}` : '-';
-        return okResult(
-          `[${milestoneId}] 계획 문서 ${label}: ${normalizedPath} (체크 ${progress}, 연결 문서 총 ${saved.length}개).`,
-          saved
-        );
+          let next;
+          let label;
+          let snapshot = null;
+          if (action === 'remove') {
+            if (others.length === current.length) {
+              return errResult(`[${milestoneId}]에 연결되지 않은 문서입니다: ${normalizedPath}`);
+            }
+            next = others;
+            label = '해제';
+          } else {
+            const root = repoRoot || process.env.HOTARU_REPO_ROOT || process.env.HORIZON_REPO_ROOT;
+            const link = buildPlanDocLinkFromFile({
+              repoRoot: root,
+              relativePath: normalizedPath,
+              shareBody,
+              ...(await backend.getCurrentUserName?.().then(n => (n ? { author: n } : {})) ?? {})
+            });
+            if (shareBody) snapshot = buildPlanDocSnapshot(link, root);
+            next = [...others, link];
+            label = others.length === current.length ? '연결' : '갱신';
+          }
+
+          const res = await backend.updateMilestone(milestoneId, { planDocs: next });
+          await backend.setPlanDocSnapshot(milestoneId, normalizedPath, snapshot);
+          const saved = res.milestone?.planDocs ?? next;
+          const entry = saved.find(l => l.path === normalizedPath);
+          const progress = entry ? `${entry.checkedCount}/${entry.totalCount}` : '-';
+          return okResult(
+            `[${milestoneId}] 계획 문서 ${label}: ${normalizedPath} (체크 ${progress}, 연결 문서 총 ${saved.length}개).`,
+            saved
+          );
+        });
       } catch (err) {
         return errResult(`계획 문서 연결 실패: ${err.message}`);
       }
@@ -659,12 +669,13 @@ export function registerHotaruMcpTools(server, backend) {
         mode: z.enum(['preview', 'pull', 'push', 'bidirectional']).optional().default('preview'),
         selectedIds: z.array(z.string()).optional().describe('pull/push 시 선택할 마일스톤 ID 목록 (생략 시 전체 변경분)'),
         policy: z.enum(['latest', 'app', 'remote']).optional().default('latest'),
-        pushLocalChanges: z.boolean().optional().default(true)
+        pushLocalChanges: z.boolean().optional().default(true),
+        room: roomSchema
       }
     },
-    async ({ mode, selectedIds, policy, pushLocalChanges }) => {
+    async ({ mode, selectedIds, policy, pushLocalChanges, room }) => {
       try {
-        const res = await backend.syncGitHub({ mode, selectedIds, policy, pushLocalChanges });
+        const res = await runInRoom(room, () => backend.syncGitHub({ mode, selectedIds, policy, pushLocalChanges }));
         if (mode === 'preview') {
           return okResult(
             `GitHub 변경 점검: 가져오기 ${res.summary.pullCount}건, 올리기 ${res.summary.pushCount}건, 충돌 ${res.summary.conflictCount}건.`,
@@ -693,12 +704,13 @@ export function registerHotaruMcpTools(server, backend) {
         note: z.string().max(500).optional().describe('메시지에 덧붙일 설명'),
         changes: z.array(z.string().max(200)).max(10).optional().describe('update 알림에 표시할 변경 내용'),
         blockerId: z.string().optional().describe('blocker 알림에서 표시할 블로커 ID (생략 시 가장 최근 미해결 블로커)'),
-        force: z.boolean().optional().default(false).describe('이벤트/태스크 설정을 무시하고 보냅니다 (마스터 스위치와 웹훅은 필요)')
+        force: z.boolean().optional().default(false).describe('이벤트/태스크 설정을 무시하고 보냅니다 (마스터 스위치와 웹훅은 필요)'),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
-        const res = await backend.notifyDiscord(args);
+        const res = await runInRoom(room, () => backend.notifyDiscord(args));
         if (!res.queued) {
           const reasons = {
             disabled: '이 프로젝트의 디스코드 알림이 꺼져 있거나 서버에 웹훅이 설정되지 않았습니다.',
@@ -723,12 +735,13 @@ export function registerHotaruMcpTools(server, backend) {
       inputSchema: {
         milestoneId: z.string(),
         update: z.enum(['on', 'off', 'follow']).optional().describe('태스크 수정 알림'),
-        blocker: z.enum(['on', 'off', 'follow']).optional().describe('블로커 발생 알림')
+        blocker: z.enum(['on', 'off', 'follow']).optional().describe('블로커 발생 알림'),
+        room: roomSchema
       }
     },
-    async (args) => {
+    async ({ room, ...args }) => {
       try {
-        const milestone = await backend.setTaskNotification(args);
+        const milestone = await runInRoom(room, () => backend.setTaskNotification(args));
         return okResult(`'${args.milestoneId}' 태스크의 알림 설정을 변경했습니다.`, { discordNotify: milestone.discordNotify || {} });
       } catch (err) {
         return errResult(`알림 설정 변경 실패: ${err.message}`);
@@ -745,12 +758,13 @@ export function registerHotaruMcpTools(server, backend) {
       inputSchema: {
         mode: z.enum(['preview_pull', 'apply_pull', 'push_app']),
         selectedIds: z.array(z.string()).optional().describe('apply_pull 또는 push_app 시 반영할 마일스톤 ID 목록'),
-        policy: z.enum(['latest', 'app', 'remote']).optional().default('latest')
+        policy: z.enum(['latest', 'app', 'remote']).optional().default('latest'),
+        room: roomSchema
       }
     },
-    async ({ mode, selectedIds, policy }) => {
+    async ({ mode, selectedIds, policy, room }) => {
       try {
-        const res = await backend.syncNotion({ mode, selectedIds, policy });
+        const res = await runInRoom(room, () => backend.syncNotion({ mode, selectedIds, policy }));
         return okResult(`Notion '${mode}' 실행 완료.`, res);
       } catch (err) {
         return errResult(`Notion 동기화 실패: ${err.message}`);

@@ -3,7 +3,7 @@ import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { Milestone, MilestonePhase, MilestoneStage } from '../../types/milestone';
 import { STAGES, isMilestoneStage } from '../../utils/milestoneStage';
 import { PHASES, isMilestonePhase } from '../../utils/milestonePhase';
-import { MILESTONE_CATEGORIES } from '../../utils/milestoneFilters';
+import { MILESTONE_CATEGORIES, getCategoryOptions } from '../../utils/milestoneFilters';
 import { buildOwnersFields, UNASSIGNED_OWNER } from '../../utils/milestoneOwners';
 import { suggestNextMilestoneId, validateMilestoneId } from '../../utils/milestoneId';
 import { getEffectiveProfile } from '../../utils/projectProfile';
@@ -19,7 +19,7 @@ interface AddMilestoneModalProps {
 }
 
 export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, onClose, initialStage }) => {
-  const { milestones, currentProject, userProfile, addMilestone, addTeamMember } = useMilestoneStore();
+  const { milestones, currentProject, userProfile, addMilestone, addTeamMember, addCustomCategory } = useMilestoneStore();
   const members = currentProject?.members || [];
   const effectiveNickname = userProfile
     ? getEffectiveProfile(userProfile, currentProject?.id).nickname.trim()
@@ -32,6 +32,7 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
     defaultOwner && defaultOwner !== UNASSIGNED_OWNER ? [defaultOwner] : []
   );
   const [category, setCategory] = useState<string>(MILESTONE_CATEGORIES[0]);
+  const [customCategory, setCustomCategory] = useState('');
   const [pred, setPred] = useState('');
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState(addDays(today, 5));
@@ -45,6 +46,8 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
   useEffect(() => {
     if (isOpen) {
       setOwners(defaultOwner && defaultOwner !== UNASSIGNED_OWNER ? [defaultOwner] : []);
+      setCategory(MILESTONE_CATEGORIES[0]);
+      setCustomCategory('');
       setStage(initialStage ?? '');
       setPhase('');
       setCustomId(suggestNextMilestoneId(milestones, ''));
@@ -54,6 +57,8 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
   }, [isOpen, initialStage, currentProject?.id, defaultOwner]);
 
   if (!isOpen) return null;
+
+  const categoryOptions = getCategoryOptions(milestones, currentProject?.customCategories);
 
   const idError = validateMilestoneId(
     customId,
@@ -73,13 +78,18 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
 
     const newId = customId.trim();
     const ownerFields = buildOwnersFields(owners, owners.length > 1);
+    const resolvedCategory =
+      category === '__custom__' ? customCategory.trim() || MILESTONE_CATEGORIES[0] : category;
+    if (category === '__custom__' && customCategory.trim()) {
+      addCustomCategory(customCategory.trim());
+    }
 
     const newMilestone: Milestone = {
       id: newId,
       title: title.trim(),
       owner: ownerFields.owner,
       ...(ownerFields.owners ? { owners: ownerFields.owners } : {}),
-      category,
+      category: resolvedCategory,
       status: 'on_track',
       startDate,
       endDate: isDiamond ? startDate : endDate,
@@ -183,10 +193,21 @@ export const AddMilestoneModal: React.FC<AddMilestoneModalProps> = ({ isOpen, on
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-xl"
               >
-                {MILESTONE_CATEGORIES.map(cat => (
+                {categoryOptions.map(cat => (
                   <option key={cat} value={cat}>{cat}</option>
                 ))}
+                <option value="__custom__">직접 입력...</option>
               </select>
+              {category === '__custom__' && (
+                <input
+                  type="text"
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                  placeholder="기능 직접 입력..."
+                  autoFocus
+                  className="mt-1.5 w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                />
+              )}
             </div>
             <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 mb-1">선행 작업</label>
