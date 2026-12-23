@@ -9,6 +9,7 @@ import { DependencySvg } from './DependencySvg';
 import { GhostBar } from './GhostBar';
 import { EmptyMilestonesView } from './EmptyMilestonesView';
 import { useGanttWheelZoom } from './useGanttWheelZoom';
+import { useGanttScrollToToday } from './useGanttScrollToToday';
 import { addDays, diffDays, shortDate } from '../../engine/dateUtils';
 import { propagateCascade } from '../../engine/cascadeEngine';
 import { getFilteredMilestones } from '../../utils/milestoneFilters';
@@ -45,7 +46,9 @@ interface GanttContainerProps {
 
 export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }) => {
   const {
+    currentProject,
     milestones,
+    timelineStartStr,
     totalDays,
     dayWidth,
     ganttExpanded,
@@ -124,6 +127,14 @@ export const GanttContainer: React.FC<GanttContainerProps> = ({ onOpenAddModal }
     dayWidth,
     enabled: visibleMilestones.length > 0,
     isDraggingRef: dragStateRef
+  });
+
+  useGanttScrollToToday({
+    scrollContainerRef,
+    projectKey: currentProject?.id ?? '__default__',
+    timelineStartStr,
+    dayWidth,
+    enabled: visibleMilestones.length > 0
   });
 
   const cleanupDragListeners = () => {
