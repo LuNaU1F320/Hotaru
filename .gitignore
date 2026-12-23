@@ -54,3 +54,6 @@ desktop.ini
 *.swp
 *.swo
 .wrangler/
+
+# Marketing / submission assets (local only)
+docs/mangomarket/
