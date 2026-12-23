@@ -58,6 +58,18 @@ jobs:
           npm test
           cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Load release notes
+        id: notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag_name || github.ref_name }}"
+          $notesPath = "docs/releases/$tag.md"
+          $body = if (Test-Path $notesPath) { (Get-Content $notesPath -Raw -Encoding UTF8).Trim() } else { "Hotaru $tag Release" }
+          $delim = "HOTARU_NOTES_" + [guid]::NewGuid().ToString("N")
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "body<<$delim" -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $body -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $delim -Encoding utf8
+
       - name: Build & sign Tauri NSIS installer
         uses: tauri-apps/tauri-action@v0
         env:
@@ -67,7 +79,7 @@ jobs:
         with:
           tagName: ${{ github.event.inputs.tag_name || github.ref_name }}
           releaseName: "Hotaru ${{ github.event.inputs.tag_name || github.ref_name }}"
-          releaseBody: "Hotaru Windows NSIS 설치 패키지 및 자동 업데이트 아티팩트"
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
