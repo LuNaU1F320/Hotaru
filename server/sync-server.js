@@ -23,6 +23,7 @@ import {
   assertValidStage,
   buildOwnersFields,
   cleanRepo,
+  computeGanttContentHash,
   computeMilestoneSyncHash,
   createBaseSnapshot,
   fetchLinkedGitHubIssueOnServer,
@@ -106,6 +107,7 @@ function resolveRequestRoom(req, url) {
 }
 const DATA_DIR = resolveDefaultDataDir();
 const SECRETS_FILE = path.join(DATA_DIR, 'secrets.local.json');
+const ROOM_LINKS_FILE = path.join(DATA_DIR, 'room-links.local.json');
 const TOKEN_FILE = path.join(DATA_DIR, 'sync-api-token.txt');
 const IS_LOOPBACK_BIND = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
 
@@ -161,6 +163,204 @@ function readRoomMeta(ydoc) {
   return meta;
 }
 
+function readRoomLinksFile() {
+  try {
+    return JSON.parse(fs.readFileSync(ROOM_LINKS_FILE, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRoomLinksFile(all) {
+  try {
+    fs.writeFileSync(ROOM_LINKS_FILE, JSON.stringify(all, null, 2), { mode: 0o600 });
+  } catch (err) {
+    console.error('[Hotaru Sync] Failed saving room links:', err.message);
+  }
+}
+
+function saveRoomFileLink(room, patch) {
+  const all = readRoomLinksFile();
+  if (patch === null) {
+    delete all[room];
+    writeRoomLinksFile(all);
+    return null;
+  }
+  const prev = all[room] || {};
+  const next = {
+    ganttPath: 'ganttPath' in patch ? String(patch.ganttPath || '').trim() : (prev.ganttPath || ''),
+    lastSyncedHash: 'lastSyncedHash' in patch ? String(patch.lastSyncedHash || '').trim() : (prev.lastSyncedHash || ''),
+    lastSyncedAt: 'lastSyncedAt' in patch ? String(patch.lastSyncedAt || '').trim() : (prev.lastSyncedAt || ''),
+    appConnected: typeof patch.appConnected === 'boolean' ? patch.appConnected : (prev.appConnected ?? true),
+    updatedAt: new Date().toISOString()
+  };
+  if (!next.ganttPath) {
+    delete all[room];
+    writeRoomLinksFile(all);
+    return null;
+  }
+  all[room] = next;
+  writeRoomLinksFile(all);
+  return next;
+}
+
+function inspectRoomFileLink(room, serverMilestoneCountOverride) {
+  const link = readRoomLinksFile()[room] || null;
+  const serverMilestoneCount =
+    typeof serverMilestoneCountOverride === 'number'
+      ? serverMilestoneCountOverride
+      : getMilestones(room).length;
+  if (!link || !link.ganttPath) {
+    return {
+      room,
+      linked: false,
+      ganttPath: null,
+      lastSyncedAt: null,
+      lastSyncedHash: null,
+      appConnected: true,
+      status: 'unlinked',
+      serverMilestoneCount,
+      fileMilestoneCount: null,
+      warning: null
+    };
+  }
+
+  let fileMilestoneCount = null;
+  let fileHash = null;
+  let fileExists = false;
+  try {
+    if (fs.existsSync(link.ganttPath) && fs.statSync(link.ganttPath).isFile()) {
+      fileExists = true;
+      const content = fs.readFileSync(link.ganttPath, 'utf8');
+      fileHash = computeGanttContentHash(content);
+      try {
+        const parsed = JSON.parse(content);
+        if (Array.isArray(parsed?.milestones)) {
+          fileMilestoneCount = parsed.milestones.length;
+        }
+      } catch {}
+    }
+  } catch {}
+
+  let status = 'synced';
+  let warning = null;
+  if (!fileExists) {
+    status = 'file_missing';
+    warning = `연결된 .gantt 파일(${link.ganttPath})을 찾을 수 없습니다. 서버 방 데이터(${serverMilestoneCount}개)가 최신 상태가 아닐 수 있습니다.`;
+  } else if (link.appConnected === false) {
+    status = 'disconnected';
+    const countNote =
+      fileMilestoneCount !== null && fileMilestoneCount !== serverMilestoneCount
+        ? ` (파일 ${fileMilestoneCount}개 vs 서버 ${serverMilestoneCount}개)`
+        : '';
+    warning = `앱에서 로컬 서버 연결이 끊긴 상태입니다${countNote}. MCP는 연결된 .gantt(${link.ganttPath})가 아닌 서버의 이전 방 데이터를 반환하고 있습니다.`;
+  } else if (link.lastSyncedHash && fileHash && fileHash !== link.lastSyncedHash) {
+    status = 'file_modified';
+    const countNote =
+      fileMilestoneCount !== null
+        ? ` (파일 ${fileMilestoneCount}개 vs 서버 ${serverMilestoneCount}개)`
+        : '';
+    warning = `연결된 .gantt 파일(${link.ganttPath})이 마지막 동기화(${link.lastSyncedAt || '알 수 없음'}) 이후 외부에서 변경되었습니다${countNote}. Hotaru 앱을 열어 파일과 서버 중 사용할 버전을 선택해 동기화하세요.`;
+  }
+
+  return {
+    room,
+    linked: true,
+    ganttPath: link.ganttPath,
+    lastSyncedAt: link.lastSyncedAt || null,
+    lastSyncedHash: link.lastSyncedHash || null,
+    fileHash,
+    appConnected: link.appConnected !== false,
+    status,
+    serverMilestoneCount,
+    fileMilestoneCount,
+    warning
+  };
+}
+
+function replaceRoomSnapshot(room, { milestones = [], meta = {}, planDocs, ganttFileLink } = {}) {
+  const existing = wsUtils.docs?.get(room);
+  if (existing) {
+    // Close active WS clients so they reconnect cleanly and observe the new roomEpoch.
+    if (existing.conns && typeof existing.conns.keys === 'function') {
+      for (const conn of Array.from(existing.conns.keys())) {
+        try {
+          conn.close(4001, 'room replaced');
+        } catch {}
+      }
+    }
+    try {
+      existing.destroy();
+    } catch {}
+    wsUtils.docs.delete(room);
+  }
+
+  // Write a brand-new Y.Doc with a fresh roomEpoch so old CRDT tombstones/IDs cannot leak back.
+  const freshDoc = new Y.Doc();
+  const roomEpoch = randomUUID();
+  freshDoc.transact(() => {
+    const yMilestones = freshDoc.getMap('milestones');
+    writeMilestones(Y, yMilestones, Array.isArray(milestones) ? milestones : [], { removeMissing: true });
+    const yMeta = freshDoc.getMap('meta');
+    if (meta && typeof meta === 'object') {
+      for (const [k, v] of Object.entries(meta)) {
+        if (typeof v === 'string' && v.length <= 20000) {
+          yMeta.set(k, v);
+        }
+      }
+    }
+    yMeta.set('roomEpoch', roomEpoch);
+    if (planDocs && typeof planDocs === 'object') {
+      const yPlanDocs = freshDoc.getMap('planDocs');
+      for (const [k, v] of Object.entries(planDocs)) {
+        if (v && typeof v === 'object') yPlanDocs.set(k, v);
+      }
+    }
+  });
+  persistYDoc(room, freshDoc);
+  freshDoc.destroy();
+
+  // Re-open live doc from the freshly persisted bin so wsUtils holds the new epoch.
+  const liveDoc = getLiveDoc(room);
+  if (ganttFileLink && typeof ganttFileLink === 'object' && ganttFileLink.ganttPath) {
+    saveRoomFileLink(room, {
+      ganttPath: ganttFileLink.ganttPath,
+      lastSyncedHash: ganttFileLink.contentHash || '',
+      lastSyncedAt: ganttFileLink.syncedAt || new Date().toISOString(),
+      appConnected: true
+    });
+  }
+  return {
+    ok: true,
+    room,
+    roomEpoch,
+    milestoneCount: readMilestones(Y, liveDoc.getMap('milestones')).length
+  };
+}
+
+function deleteRoomData(room) {
+  const existing = wsUtils.docs?.get(room);
+  if (existing) {
+    if (existing.conns && typeof existing.conns.keys === 'function') {
+      for (const conn of Array.from(existing.conns.keys())) {
+        try {
+          conn.close(4000, 'project deleted');
+        } catch {}
+      }
+    }
+    try {
+      existing.destroy();
+    } catch {}
+    wsUtils.docs.delete(room);
+  }
+  for (const filePath of [getDocBinPath(room), getSnapshotPath(room)]) {
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {}
+  }
+  saveRoomFileLink(room, null);
+}
+
 function listProjectRooms() {
   const rooms = [];
   for (const file of fs.readdirSync(DATA_DIR)) {
@@ -174,14 +374,25 @@ function listProjectRooms() {
       try {
         memberCount = JSON.parse(meta.members || '[]').length;
       } catch {}
+      const milestoneCount = Array.isArray(snap.milestones) ? snap.milestones.length : 0;
+      const fileStatus = inspectRoomFileLink(room, milestoneCount);
       rooms.push({
         room,
         name: meta.name || (room === ROOM_NAME ? loadIntegrationSecrets().projectName : room),
         description: meta.description || '',
         targetLaunchDate: meta.targetLaunchDate || '',
         memberCount,
-        milestoneCount: Array.isArray(snap.milestones) ? snap.milestones.length : 0,
-        updatedAt: snap.updatedAt || ''
+        milestoneCount,
+        updatedAt: snap.updatedAt || '',
+        ...(fileStatus.linked
+          ? {
+              ganttPath: fileStatus.ganttPath,
+              lastSyncedAt: fileStatus.lastSyncedAt,
+              appConnected: fileStatus.appConnected,
+              fileSyncStatus: fileStatus.status,
+              ...(fileStatus.warning ? { warning: fileStatus.warning } : {})
+            }
+          : {})
       });
     } catch {}
   }
@@ -452,6 +663,10 @@ const backend = {
 
   async listMilestones() {
     return getMilestones();
+  },
+
+  async getRoomSyncStatus() {
+    return inspectRoomFileLink(currentRoom());
   },
 
   async getCurrentUserName() {
@@ -1360,6 +1575,43 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/projects' && req.method === 'GET') {
       return sendJson(res, 200, { defaultRoom: ROOM_NAME, projects: listProjectRooms() });
+    }
+
+    const deleteProjectMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+    if (deleteProjectMatch && req.method === 'DELETE') {
+      const targetRoom = decodeURIComponent(deleteProjectMatch[1]);
+      if (!ROOM_NAME_PATTERN.test(targetRoom)) {
+        return sendJson(res, 400, { error: '유효하지 않은 room 이름입니다.' });
+      }
+      const confirm = (url.searchParams.get('confirm') || '').trim();
+      if (confirm !== targetRoom) {
+        return sendJson(res, 400, { error: '삭제 확인을 위해 confirm 쿼리에 방 이름을 정확히 입력하세요.' });
+      }
+      deleteRoomData(targetRoom);
+      return sendJson(res, 200, { ok: true, deletedRoom: targetRoom });
+    }
+
+    if (pathname === '/api/room/file-link' && req.method === 'GET') {
+      return sendJson(res, 200, inspectRoomFileLink(currentRoom()));
+    }
+
+    if (pathname === '/api/room/file-link' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.clear) {
+        saveRoomFileLink(currentRoom(), null);
+      } else {
+        saveRoomFileLink(currentRoom(), body);
+      }
+      return sendJson(res, 200, inspectRoomFileLink(currentRoom()));
+    }
+
+    if (pathname === '/api/room/replace' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.milestones)) {
+        return sendJson(res, 400, { error: 'milestones 배열이 필요합니다.' });
+      }
+      const result = replaceRoomSnapshot(currentRoom(), body);
+      return sendJson(res, 200, result);
     }
 
     if (pathname === '/mcp') {

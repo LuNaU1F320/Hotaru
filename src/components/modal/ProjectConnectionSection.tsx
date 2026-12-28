@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Check, Server, UserRound, Trash2, CloudUpload, ExternalLink } from 'lucide-react';
+import { Copy, Check, Server, UserRound, Trash2, CloudUpload, ExternalLink, RefreshCw } from 'lucide-react';
 import { useMilestoneStore } from '../../store/useMilestoneStore';
 import { ColorPicker } from '../common/ColorPicker';
 import { buildInviteLink } from '../../services/inviteLink';
@@ -23,7 +23,9 @@ export const ProjectConnectionSection: React.FC = () => {
     userProfile,
     serverBookmarks,
     integrationSettings,
+    ganttFilePaths,
     setProjectServer,
+    reseedServerFromGantt,
     pushIntegrationsToRemoteServer,
     updateProfile,
     updateProjectProfile
@@ -42,6 +44,8 @@ export const ProjectConnectionSection: React.FC = () => {
   const [moveError, setMoveError] = useState<string | null>(null);
   const [remoteSyncBusy, setRemoteSyncBusy] = useState(false);
   const [remoteSyncMsg, setRemoteSyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [reseedBusy, setReseedBusy] = useState(false);
+  const [reseedMsg, setReseedMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const projectId = currentProject?.id;
   useEffect(() => {
@@ -61,13 +65,15 @@ export const ProjectConnectionSection: React.FC = () => {
   const localToken = integrationSettings.syncNetwork?.apiToken || getStoredSyncToken();
   const server = link ? resolveServer(link.serverId, serverBookmarks, localToken) : null;
   const isRemoteServer = Boolean(link && link.serverId !== LOCAL_SERVER_ID && link.serverId !== NONE_SERVER_ID);
+  const isLocalServer = link?.serverId === LOCAL_SERVER_ID;
   const isDisconnected = link?.serverId === NONE_SERVER_ID;
+  const hasLinkedGantt = Boolean(ganttFilePaths[currentProject.id]);
 
   const handleServerSelectChange = (nextServerId: string) => {
     if (!link || nextServerId === link.serverId) return;
     setMoveError(null);
-    // Moving away from a remote server asks whether to also delete the old copy on that server.
-    if (isRemoteServer && server) {
+    // Moving away from any active server (remote or local) asks whether to also delete the old copy on that server.
+    if ((isRemoteServer || isLocalServer) && server) {
       setPendingMoveServerId(nextServerId);
       return;
     }
@@ -79,15 +85,26 @@ export const ProjectConnectionSection: React.FC = () => {
     setMovingBusy(true);
     setMoveError(null);
     try {
-      if (deletePrevious && server) {
+      if (deletePrevious && server && isRemoteServer) {
         await deleteServerProject(server.url, server.token, link.room);
       }
-      setProjectServer(pendingMoveServerId);
+      setProjectServer(pendingMoveServerId, { deletePreviousLocalRoom: Boolean(deletePrevious && isLocalServer) });
       setPendingMoveServerId(null);
     } catch (err) {
       setMoveError(err instanceof Error ? err.message : '이전 서버 데이터 삭제에 실패했습니다.');
     } finally {
       setMovingBusy(false);
+    }
+  };
+
+  const handleReseedServerFromGantt = async () => {
+    setReseedBusy(true);
+    setReseedMsg(null);
+    try {
+      const res = await reseedServerFromGantt();
+      setReseedMsg({ ok: res.ok, text: res.message });
+    } finally {
+      setReseedBusy(false);
     }
   };
 
@@ -253,6 +270,17 @@ export const ProjectConnectionSection: React.FC = () => {
                   {copied === 'without' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                   토큰 제외
                 </button>
+                {hasLinkedGantt && (
+                  <button
+                    type="button"
+                    disabled={reseedBusy}
+                    onClick={() => void handleReseedServerFromGantt()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-800 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${reseedBusy ? 'animate-spin' : ''}`} />
+                    {reseedBusy ? '교체 중...' : '.gantt 파일로 서버 방 다시 채우기'}
+                  </button>
+                )}
                 {isRemoteServer && (
                   <button
                     type="button"
@@ -266,6 +294,9 @@ export const ProjectConnectionSection: React.FC = () => {
                 )}
               </div>
               {inviteError && <p className="text-[11px] text-rose-600">{inviteError}</p>}
+              {reseedMsg && (
+                <p className={`text-[11px] ${reseedMsg.ok ? 'text-emerald-700' : 'text-rose-600'}`}>{reseedMsg.text}</p>
+              )}
               {remoteSyncMsg && (
                 <p className={`text-[11px] ${remoteSyncMsg.ok ? 'text-emerald-700' : 'text-rose-600'}`}>{remoteSyncMsg.text}</p>
               )}

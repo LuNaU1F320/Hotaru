@@ -54,6 +54,23 @@ export function registerHotaruMcpTools(server, backend) {
     }
   };
 
+  const buildSyncStatusNotice = async () => {
+    if (typeof backend.getRoomSyncStatus !== 'function') return { header: '', status: null };
+    try {
+      const status = await backend.getRoomSyncStatus();
+      if (!status || !status.linked) return { header: '', status };
+      const lines = [
+        `> 파일 동기화: \`${status.ganttPath}\` (마지막 동기화: ${status.lastSyncedAt || '미기록'}, 상태: ${status.status})`
+      ];
+      if (status.warning) {
+        lines.push(`> ⚠️ **경고:** ${status.warning}`);
+      }
+      return { header: `${lines.join('\n')}\n\n`, status };
+    } catch {
+      return { header: '', status: null };
+    }
+  };
+
   // 0. list_projects
   server.registerTool(
     'list_projects',
@@ -69,8 +86,12 @@ export function registerHotaruMcpTools(server, backend) {
         }
         const res = await backend.listProjects();
         const projects = res?.projects || [];
+        const warnings = projects
+          .filter(p => p && p.warning)
+          .map(p => `- [${p.room}] ${p.warning}`);
+        const warnText = warnings.length > 0 ? `\n\n⚠️ 파일 동기화 경고:\n${warnings.join('\n')}` : '';
         return okResult(
-          `서버 프로젝트 ${projects.length}개 (기본 방: ${res?.defaultRoom || '미지정'})`,
+          `서버 프로젝트 ${projects.length}개 (기본 방: ${res?.defaultRoom || '미지정'})${warnText}`,
           res
         );
       } catch (err) {
@@ -177,12 +198,25 @@ export function registerHotaruMcpTools(server, backend) {
             const milestones = await backend.listMilestones();
             const dividers = typeof backend.listDividers === 'function' ? await backend.listDividers() : [];
             const hint = milestones.length === 0 ? await buildEmptyRoomHint(room) : '';
-            return okResult(JSON.stringify({ count: milestones.length, milestones, dividers }, null, 2) + hint);
+            const syncNotice = await buildSyncStatusNotice();
+            return okResult(
+              JSON.stringify(
+                {
+                  count: milestones.length,
+                  ...(syncNotice.status?.linked ? { fileSync: syncNotice.status } : {}),
+                  milestones,
+                  dividers
+                },
+                null,
+                2
+              ) + hint
+            );
           }
           const milestones = await backend.listMilestones();
           const markdown = await backend.getBriefingMarkdown();
           const hint = milestones.length === 0 ? await buildEmptyRoomHint(room) : '';
-          return okResult(markdown + hint);
+          const syncNotice = await buildSyncStatusNotice();
+          return okResult(syncNotice.header + markdown + hint);
         });
       } catch (err) {
         return errResult(`브리핑 조회 실패: ${err.message}`);
@@ -237,7 +271,8 @@ export function registerHotaruMcpTools(server, backend) {
           if (filters.dueBefore) items = items.filter(m => m.endDate <= filters.dueBefore);
           if (filters.dueAfter) items = items.filter(m => m.startDate >= filters.dueAfter);
           const hint = allItems.length === 0 ? await buildEmptyRoomHint(room) : '';
-          return okResult(`조회된 마일스톤 ${items.length}개${hint}`, items);
+          const syncNotice = await buildSyncStatusNotice();
+          return okResult(`${syncNotice.header}조회된 마일스톤 ${items.length}개${hint}`, items);
         });
       } catch (err) {
         return errResult(`마일스톤 목록 조회 실패: ${err.message}`);

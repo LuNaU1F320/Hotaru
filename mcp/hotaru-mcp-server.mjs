@@ -51,6 +51,13 @@ const remoteBackend = {
     const data = await bridgeRequest('/api/milestones');
     return data.milestones || [];
   },
+  async getRoomSyncStatus() {
+    try {
+      return await bridgeRequest('/api/room/file-link');
+    } catch {
+      return null;
+    }
+  },
   async getCurrentUserName() {
     const data = await bridgeRequest('/api/integrations/status');
     return data.currentUserName || '';

@@ -5,11 +5,69 @@ import { getTodayStr } from '../engine/dateUtils';
 import { Milestone, ProjectData } from '../types/milestone';
 
 const STORAGE_KEY_GANTT_PATHS = 'hotaru_project_gantt_paths_v1';
+const STORAGE_KEY_GANTT_BASELINES = 'hotaru_gantt_sync_baselines_v1';
 
 export interface GanttFilePayload {
   path: string;
   content: string;
   modifiedMs: number;
+}
+
+export interface GanttSyncBaseline {
+  filePath: string;
+  contentHash: string;
+  syncedAt: string;
+  milestoneCount: number;
+}
+
+/**
+ * Deterministic 64-bit hex hash (dual FNV-1a) for .gantt file contents.
+ * Keep in sync with server/hotaru-core.mjs so app and local sync server produce identical hashes.
+ */
+export function computeGanttContentHash(content: string): string {
+  const normalized = String(content ?? '').replace(/\r\n/g, '\n');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function getAllGanttSyncBaselines(): Record<string, GanttSyncBaseline> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_GANTT_BASELINES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Record<string, GanttSyncBaseline>;
+  } catch {
+    return {};
+  }
+}
+
+export function getGanttSyncBaseline(projectId: string): GanttSyncBaseline | null {
+  return getAllGanttSyncBaselines()[projectId] || null;
+}
+
+export function setGanttSyncBaseline(
+  projectId: string,
+  baseline: GanttSyncBaseline | null
+): Record<string, GanttSyncBaseline> {
+  const all = getAllGanttSyncBaselines();
+  if (baseline) {
+    all[projectId] = baseline;
+  } else {
+    delete all[projectId];
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY_GANTT_BASELINES, JSON.stringify(all));
+  } catch {}
+  return all;
 }
 
 /** Normalizes a file path for cross-check comparisons (case-insensitive on Windows). */
@@ -136,6 +194,19 @@ export async function writeGanttFile(filePath: string, content: string): Promise
     throw new Error('웹 모드에서는 로컬 간트 파일을 직접 저장할 수 없습니다.');
   }
   return invoke<number>('write_gantt_file', { filePath, content });
+}
+
+export async function backupGanttFile(
+  projectId: string,
+  filePath: string,
+  reason = 'before-overwrite'
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<string>('backup_gantt_file', { projectId, filePath, reason });
+  } catch {
+    return null;
+  }
 }
 
 export async function getStartupGanttPath(): Promise<string | null> {

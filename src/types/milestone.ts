@@ -93,6 +93,8 @@ export interface LinkedGitHubIssue {
 
 export interface Milestone {
   id: string;
+  /** Previous IDs recorded when this milestone was renamed, used to detect rename duplicates during merges. */
+  previousIds?: string[];
   title: string;
   /** Primary / legacy single assignee name. Kept in sync with `owners[0]` for backward compatibility. */
   owner: string;

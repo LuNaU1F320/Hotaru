@@ -542,6 +542,77 @@ fn write_gantt_file(file_path: String, content: String) -> Result<u64, String> {
 }
 
 #[tauri::command]
+fn backup_gantt_file(
+    app: AppHandle,
+    project_id: String,
+    file_path: String,
+    reason: Option<String>,
+) -> Result<String, String> {
+    let path = validate_gantt_file_path(&file_path)?;
+    if !path.is_file() {
+        return Err("백업할 간트 파일이 존재하지 않습니다.".into());
+    }
+    let safe_project_id: String = project_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(80)
+        .collect();
+    let folder_name = if safe_project_id.is_empty() {
+        "default".to_string()
+    } else {
+        safe_project_id
+    };
+    let backup_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("앱 데이터 경로 확인 실패: {}", e))?
+        .join("backups")
+        .join(folder_name);
+    std::fs::create_dir_all(&backup_dir).map_err(|e| format!("백업 폴더 생성 실패: {}", e))?;
+
+    let safe_reason: String = reason
+        .unwrap_or_else(|| "auto".into())
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(40)
+        .collect();
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project.gantt");
+    let backup_path = backup_dir.join(format!("{}_{}_{}", ts_ms, safe_reason, file_name));
+    std::fs::copy(&path, &backup_path).map_err(|e| format!("간트 파일 백업 실패: {}", e))?;
+
+    // Keep at most 20 recent backups per project.
+    if let Ok(entries) = std::fs::read_dir(&backup_dir) {
+        let mut files: Vec<(u64, PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let p = e.path();
+                if !p.is_file() {
+                    return None;
+                }
+                let m = e.metadata().ok().map(|md| modified_ms_from_metadata(&md)).unwrap_or(0);
+                Some((m, p))
+            })
+            .collect();
+        if files.len() > 20 {
+            files.sort_by_key(|(m, _)| *m);
+            let remove_count = files.len() - 20;
+            for (_, old_path) in files.into_iter().take(remove_count) {
+                let _ = std::fs::remove_file(old_path);
+            }
+        }
+    }
+
+    Ok(strip_verbatim_drive_prefix(&backup_path).to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn get_startup_gantt_path() -> Option<String> {
     std::env::args_os().skip(1).find_map(|arg| {
         let path = PathBuf::from(&arg);
@@ -632,6 +703,7 @@ pub fn run() {
             read_plan_markdown,
             read_gantt_file,
             write_gantt_file,
+            backup_gantt_file,
             get_startup_gantt_path,
             cloudflare_deploy::cf_list_accounts,
             cloudflare_deploy::cf_deploy_worker

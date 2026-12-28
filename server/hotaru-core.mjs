@@ -12,6 +12,24 @@ export function getTodayStr() {
   return `${y}-${m}-${day}`;
 }
 
+/**
+ * Deterministic 64-bit hex hash (dual FNV-1a) for .gantt file contents.
+ * Keep in sync with src/services/ganttFile.ts so app and local sync server produce identical hashes.
+ */
+export function computeGanttContentHash(content) {
+  const normalized = String(content ?? '').replace(/\r\n/g, '\n');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
 // --- Multi-assignee helpers (keep in sync with src/utils/milestoneOwners.ts) ---
 export const UNASSIGNED_OWNER = '미지정';
 

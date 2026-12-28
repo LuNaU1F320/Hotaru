@@ -32,17 +32,34 @@ import {
   sortDividers
 } from '../utils/timelineDivider';
 import {
+  GanttSyncBaseline,
+  backupGanttFile,
+  computeGanttContentHash,
   findProjectIdByGanttPath,
   getAllProjectGanttPaths,
+  getGanttSyncBaseline,
   getProjectGanttPath,
   getStartupGanttPath,
   normalizeGanttPathKey,
   parseGanttFileContent,
   readGanttFile,
   serializeProjectForGanttFile,
+  setGanttSyncBaseline,
   setProjectGanttPath,
   writeGanttFile
 } from '../services/ganttFile';
+import {
+  GanttConflictAnalysis,
+  MergeChoice,
+  analyzeGanttServerConflict,
+  buildMergedMilestones
+} from '../utils/ganttSyncDiff';
+import {
+  deleteServerProject,
+  replaceServerRoomSnapshot,
+  reportServerRoomFileLink,
+  type ServerProjectSummary
+} from '../services/serverProjects';
 import { planBoardMove } from '../utils/milestoneStage';
 import { planGanttMove, sortByGanttOrder } from '../utils/ganttOrder';
 import {
@@ -93,7 +110,6 @@ import {
 import { describeMilestoneChanges } from '../utils/discordChanges';
 import { validateMilestoneId } from '../utils/milestoneId';
 import { requestDiscordNotify, type DiscordNotifyRequest } from '../services/discordNotify';
-import type { ServerProjectSummary } from '../services/serverProjects';
 import {
   PlanMarkdownFile,
   buildPlanRefresh,
@@ -142,6 +158,19 @@ import {
 export type AppView = 'profile_setup' | 'project_hub' | 'workspace';
 export type WorkspaceView = 'gantt' | 'kanban';
 
+export interface GanttSyncConflict {
+  projectId: string;
+  filePath: string;
+  fileContent: string;
+  fileHash: string;
+  fileProject: ProjectData;
+  serverMilestones: Milestone[];
+  serverMeta: Partial<ProjectData> | null;
+  baseline: GanttSyncBaseline | null;
+  reason: 'startup_mismatch' | 'external_change' | 'server_sync_mismatch';
+  analysis: GanttConflictAnalysis;
+}
+
 /** True only when the workspace is in Gantt mode and expanded to fill the content area. */
 export function isGanttFullView(workspaceView: WorkspaceView, ganttExpanded: boolean): boolean {
   return workspaceView === 'gantt' && ganttExpanded;
@@ -157,8 +186,9 @@ interface MilestoneStoreState {
   projects: ProjectData[];
   currentProject: ProjectData | null;
   ganttFilePaths: Record<string, string>;
-  ganttFileStatus: 'idle' | 'saving' | 'saved' | 'error';
+  ganttFileStatus: 'idle' | 'saving' | 'saved' | 'error' | 'conflict';
   ganttFileError: string | null;
+  ganttSyncConflict: GanttSyncConflict | null;
 
   // Timeline & Milestones State
   milestones: Milestone[];
@@ -198,7 +228,16 @@ interface MilestoneStoreState {
   addServerBookmark: (name: string, url: string, token: string) => ServerBookmark;
   removeServerBookmark: (id: string) => void;
   /** Moves the open project to another server (same room name). */
-  setProjectServer: (serverId: string) => void;
+  setProjectServer: (serverId: string, options?: { deletePreviousLocalRoom?: boolean }) => void;
+  /** Resolves a detected .gantt <-> server conflict before any overwrite happens. */
+  resolveGanttConflict: (
+    mode: 'use_file' | 'use_server' | 'merge',
+    mergeChoices?: Record<string, MergeChoice>
+  ) => Promise<{ ok: boolean; message: string; backupPath?: string | null }>;
+  /** Dismisses the conflict modal while keeping auto-save locked until resolved. */
+  dismissGanttConflict: () => void;
+  /** Explicitly replaces the connected server room with the latest linked .gantt file contents. */
+  reseedServerFromGantt: () => Promise<{ ok: boolean; message: string }>;
   /** Explicitly pushes GitHub/Notion integration tokens to the project's remote (e.g. Cloudflare) server. */
   pushIntegrationsToRemoteServer: () => Promise<{ ok: boolean; message: string }>;
   /** Opens a project a server holds, creating a local copy the first time. */
@@ -264,7 +303,12 @@ interface MilestoneStoreState {
   resetFilters: () => void;
 
   // Milestone Mutations & Undo
-  updateMilestone: (id: string, partial: Partial<Milestone>, triggerCascade?: boolean) => void;
+  updateMilestone: (
+    id: string,
+    partial: Partial<Milestone>,
+    triggerCascade?: boolean,
+    options?: { touchUpdatedAt?: boolean }
+  ) => void;
   renameMilestoneId: (oldId: string, newId: string) => { ok: boolean; error?: string };
   addMilestone: (m: Milestone, predId?: string) => void;
   deleteMilestone: (id: string) => void;
@@ -387,8 +431,51 @@ let isApplyingGanttFile = false;
 let windowListenersBound = false;
 let pendingStartupGanttPath: string | null = null;
 let ganttSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingGanttSave: { projectId: string; filePath: string; content: string } | null = null;
-const lastKnownGanttState = new Map<string, { content: string; modifiedMs: number }>();
+let pendingGanttSave: { projectId: string; filePath: string; content: string; milestoneCount: number } | null = null;
+const lastKnownGanttState = new Map<string, { content: string; modifiedMs: number; hash: string }>();
+/**
+ * Projects awaiting initial server sync verification: blocks remote/Yjs-driven .gantt overwrites
+ * until onRoomSynced compares the disk file against the server room, without blocking offline local edits.
+ */
+const ganttAwaitingServerVerify = new Set<string>();
+/** Projects whose .gantt auto-save is completely locked until the user resolves a detected conflict. */
+const ganttWriteLockedProjects = new Set<string>();
+
+function isGanttWriteLocked(projectId: string | null | undefined, get?: StoreGet): boolean {
+  if (!projectId) return false;
+  if (ganttWriteLockedProjects.has(projectId)) return true;
+  if (get && get().ganttSyncConflict?.projectId === projectId) return true;
+  return false;
+}
+
+function recordGanttBaselineAndNotifyServer(
+  get: StoreGet,
+  project: ProjectData,
+  filePath: string,
+  content: string,
+  modifiedMs: number
+): void {
+  const hash = computeGanttContentHash(content);
+  const syncedAt = new Date().toISOString();
+  lastKnownGanttState.set(normalizeGanttPathKey(filePath), { content, modifiedMs, hash });
+  setGanttSyncBaseline(project.id, {
+    filePath,
+    contentHash: hash,
+    syncedAt,
+    milestoneCount: project.milestones.length
+  });
+  if (project.sync && project.sync.serverId === LOCAL_SERVER_ID) {
+    const server = resolveServer(LOCAL_SERVER_ID, get().serverBookmarks, localServerToken(get));
+    if (server) {
+      void reportServerRoomFileLink(server.url, server.token, project.sync.room, {
+        ganttPath: filePath,
+        lastSyncedHash: hash,
+        lastSyncedAt: syncedAt,
+        appConnected: true
+      });
+    }
+  }
+}
 
 function runLocalYjsTransaction(fn: () => void): void {
   localYjsDepth += 1;
@@ -408,7 +495,7 @@ function clearPendingGanttSave(projectId?: string): void {
   pendingGanttSave = null;
 }
 
-async function flushPendingGanttSave(set: StoreSet): Promise<{ success: boolean; message?: string }> {
+async function flushPendingGanttSave(set: StoreSet, get?: StoreGet): Promise<{ success: boolean; message?: string }> {
   if (ganttSaveTimer !== null) {
     clearTimeout(ganttSaveTimer);
     ganttSaveTimer = null;
@@ -416,6 +503,10 @@ async function flushPendingGanttSave(set: StoreSet): Promise<{ success: boolean;
   const job = pendingGanttSave;
   if (!job) return { success: true };
   pendingGanttSave = null;
+
+  if (isGanttWriteLocked(job.projectId, get)) {
+    return { success: false, message: '간트 파일 동기화 충돌을 해결하기 전에는 자동 저장이 일시 중지됩니다.' };
+  }
 
   const key = normalizeGanttPathKey(job.filePath);
   if (lastKnownGanttState.get(key)?.content === job.content) {
@@ -425,7 +516,29 @@ async function flushPendingGanttSave(set: StoreSet): Promise<{ success: boolean;
 
   try {
     const modifiedMs = await writeGanttFile(job.filePath, job.content);
-    lastKnownGanttState.set(key, { content: job.content, modifiedMs });
+    const hash = computeGanttContentHash(job.content);
+    const syncedAt = new Date().toISOString();
+    lastKnownGanttState.set(key, { content: job.content, modifiedMs, hash });
+    setGanttSyncBaseline(job.projectId, {
+      filePath: job.filePath,
+      contentHash: hash,
+      syncedAt,
+      milestoneCount: job.milestoneCount
+    });
+    if (get) {
+      const cp = get().currentProject;
+      if (cp?.id === job.projectId && cp.sync?.serverId === LOCAL_SERVER_ID) {
+        const server = resolveServer(LOCAL_SERVER_ID, get().serverBookmarks, localServerToken(get));
+        if (server) {
+          void reportServerRoomFileLink(server.url, server.token, cp.sync.room, {
+            ganttPath: job.filePath,
+            lastSyncedHash: hash,
+            lastSyncedAt: syncedAt,
+            appConnected: true
+          });
+        }
+      }
+    }
     set({ ganttFileStatus: 'saved', ganttFileError: null });
     return { success: true };
   } catch (err: any) {
@@ -435,8 +548,9 @@ async function flushPendingGanttSave(set: StoreSet): Promise<{ success: boolean;
   }
 }
 
-function scheduleProjectGanttSave(project: ProjectData, set: StoreSet): void {
+function scheduleProjectGanttSave(project: ProjectData, set: StoreSet, get?: StoreGet): void {
   if (!isTauri() || isApplyingGanttFile) return;
+  if (isGanttWriteLocked(project.id, get)) return;
   const filePath = getProjectGanttPath(project.id);
   if (!filePath) return;
 
@@ -449,14 +563,14 @@ function scheduleProjectGanttSave(project: ProjectData, set: StoreSet): void {
     return;
   }
 
-  pendingGanttSave = { projectId: project.id, filePath, content };
+  pendingGanttSave = { projectId: project.id, filePath, content, milestoneCount: project.milestones.length };
   set({ ganttFileStatus: 'saving', ganttFileError: null });
 
   if (ganttSaveTimer !== null) {
     clearTimeout(ganttSaveTimer);
   }
   ganttSaveTimer = setTimeout(() => {
-    void flushPendingGanttSave(set);
+    void flushPendingGanttSave(set, get);
   }, GANTT_AUTOSAVE_DELAY_MS);
 }
 
@@ -486,7 +600,7 @@ function persistProjectState(
   });
 
   if (options.saveGantt !== false) {
-    scheduleProjectGanttSave(updatedProject, set);
+    scheduleProjectGanttSave(updatedProject, set, get);
   }
 }
 
@@ -619,12 +733,13 @@ function connectProjectRoom(get: StoreGet, project: ProjectData): void {
     return;
   }
   const server = resolveServer(link.serverId, get().serverBookmarks, localServerToken(get));
+  const hasLinkedGantt = Boolean(isTauri() && getProjectGanttPath(project.id));
   activateRoom({
     room: link.room,
     serverUrl: server?.url,
     token: server?.token,
     persist: true,
-    deferPersistUntilSync: isRemoteSyncServer(link)
+    deferPersistUntilSync: isRemoteSyncServer(link) || hasLinkedGantt
   });
   applyProfileForProject(get().userProfile, project.id);
 }
@@ -790,6 +905,18 @@ function applyProjectToWorkspace(
       room: roomForProject(project.id)
     };
   const linked: ProjectData = project.sync === link ? project : { ...project, sync: link };
+  const hasLinkedFile = Boolean(getProjectGanttPath(linked.id));
+  const needsServerGanttVerification = Boolean(
+    isTauri() && hasLinkedFile && linked.sync && linked.sync.serverId !== NONE_SERVER_ID
+  );
+  if (needsServerGanttVerification) {
+    // Block remote/Yjs-driven overwrites until onRoomSynced compares disk .gantt against the server room.
+    ganttAwaitingServerVerify.add(linked.id);
+    clearPendingGanttSave(linked.id);
+  } else {
+    ganttAwaitingServerVerify.delete(linked.id);
+  }
+  ganttWriteLockedProjects.delete(linked.id);
   connectProjectRoom(get, linked);
 
   // A project saved before integrations became per-project keeps what the global settings had.
@@ -815,7 +942,6 @@ function applyProjectToWorkspace(
   }
 
   const bounds = computeProjectBounds(linked.milestones, linked);
-  const hasLinkedFile = Boolean(getProjectGanttPath(linked.id));
 
   set({
     currentProject: ownedLinked,
@@ -835,10 +961,13 @@ function applyProjectToWorkspace(
     redoStack: [],
     ganttFileStatus: hasLinkedFile ? 'saved' : 'idle',
     ganttFileError: null,
+    ganttSyncConflict: null,
     ...extra
   });
 
-  void get().refreshPlanDocs();
+  if (!needsServerGanttVerification) {
+    void get().refreshPlanDocs();
+  }
 }
 
 /**
@@ -1054,6 +1183,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   ganttFilePaths: getAllProjectGanttPaths(),
   ganttFileStatus: 'idle',
   ganttFileError: null,
+  ganttSyncConflict: null,
   milestones: [],
   activeEditors: [],
   simulationMode: false,
@@ -1156,12 +1286,19 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           : { selectedId: null };
         if (localYjsDepth === 0 && !isApplyingGanttFile) {
           const updatedCp = { ...currentProject, milestones: arr, updatedAt: getTodayStr() };
-          persistProjectState(get, set, updatedCp, {
-            ...selectionPatch,
-            milestones: arr,
-            timelineStartStr: bounds.startDate,
-            totalDays: bounds.totalDays
-          });
+          const allowGanttSave = !ganttAwaitingServerVerify.has(currentProject.id);
+          persistProjectState(
+            get,
+            set,
+            updatedCp,
+            {
+              ...selectionPatch,
+              milestones: arr,
+              timelineStartStr: bounds.startDate,
+              totalDays: bounds.totalDays
+            },
+            { saveGantt: allowGanttSave }
+          );
         } else {
           set({
             ...selectionPatch,
@@ -1194,10 +1331,17 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           updatedAt: getTodayStr()
         };
         const bounds = computeProjectBounds(milestones, nextProject);
-        persistProjectState(get, set, nextProject, {
-          timelineStartStr: bounds.startDate,
-          totalDays: bounds.totalDays
-        });
+        const allowGanttSave = !ganttAwaitingServerVerify.has(currentProject.id);
+        persistProjectState(
+          get,
+          set,
+          nextProject,
+          {
+            timelineStartStr: bounds.startDate,
+            totalDays: bounds.totalDays
+          },
+          { saveGantt: allowGanttSave }
+        );
       };
 
       // Each project room has its own doc, so observers are attached again whenever the doc is replaced.
@@ -1209,6 +1353,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       onDocReplaced(bindDocObservers);
 
       // Sync completion: verify room epoch (wiping stale IndexedDB if the room was recreated),
+      // verify linked .gantt against server before ever overwriting disk,
       // seed only genuinely uninitialized empty rooms, and adopt authoritative server milestones.
       onRoomSynced((room) => {
         const { currentProject, milestones, userProfile, simulationMode, baselineMilestones, selectedId } = get();
@@ -1222,6 +1367,176 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
         const roomInitializedOnServer =
           yMilestonesMap.size > 0 || yMetaMap.size > 0 || yPlanDocsMap.size > 0;
+        const linkedFilePath = isTauri() ? getProjectGanttPath(currentProject.id) : null;
+
+        const finishSyncedAdoption = (
+          adoptedMilestones: Milestone[],
+          resolvedEpoch: string,
+          options?: { skipGanttSave?: boolean; syncFileInfo?: { path: string; content: string; modifiedMs: number } }
+        ) => {
+          const latest = get().currentProject;
+          if (!latest?.sync || latest.sync.room !== room) return;
+          attachRoomPersistence(room, { reset: epochMismatch });
+
+          const remote = readRemoteProjectMeta(latest.settings);
+          const baseMembers = remote?.members ?? latest.members;
+          const nextMembers = ensureMemberForProfile(baseMembers, userProfile, latest.id);
+          const nextProject: ProjectData = {
+            ...latest,
+            ...(remote ?? {}),
+            members: nextMembers,
+            milestones: adoptedMilestones,
+            sync: { ...latest.sync, syncedOnce: true, roomEpoch: resolvedEpoch }
+          };
+
+          ganttAwaitingServerVerify.delete(latest.id);
+          ganttWriteLockedProjects.delete(latest.id);
+          if (options?.syncFileInfo) {
+            recordGanttBaselineAndNotifyServer(
+              get,
+              nextProject,
+              options.syncFileInfo.path,
+              options.syncFileInfo.content,
+              options.syncFileInfo.modifiedMs
+            );
+          }
+
+          if (simulationMode) {
+            const reconciled = reconcileSimulatedMilestones(milestones, baselineMilestones, adoptedMilestones);
+            const simBounds = computeProjectBounds(reconciled, nextProject);
+            persistProjectState(
+              get,
+              set,
+              nextProject,
+              {
+                milestones: reconciled,
+                baselineMilestones: adoptedMilestones,
+                timelineStartStr: simBounds.startDate,
+                totalDays: simBounds.totalDays,
+                ganttSyncConflict: null
+              },
+              { saveGantt: !options?.skipGanttSave }
+            );
+            return;
+          }
+
+          const bounds = computeProjectBounds(adoptedMilestones, nextProject);
+          const selectionPatch: Partial<MilestoneStoreState> = adoptedMilestones.some(m => m.id === selectedId)
+            ? {}
+            : { selectedId: null };
+          persistProjectState(
+            get,
+            set,
+            nextProject,
+            {
+              ...selectionPatch,
+              milestones: adoptedMilestones,
+              timelineStartStr: bounds.startDate,
+              totalDays: bounds.totalDays,
+              ganttSyncConflict: null,
+              ...(linkedFilePath ? { ganttFileStatus: 'saved', ganttFileError: null } : {})
+            },
+            { saveGantt: !options?.skipGanttSave }
+          );
+          void get().refreshPlanDocs();
+        };
+
+        // When a .gantt file is linked, always inspect disk before allowing server state to overwrite it.
+        if (linkedFilePath) {
+          const projectIdAtSync = currentProject.id;
+          void (async () => {
+            try {
+              const file = await readGanttFile(linkedFilePath);
+              const parsed = parseGanttFileContent(file.content);
+              const latest = get().currentProject;
+              if (!latest?.sync || latest.id !== projectIdAtSync || latest.sync.room !== room) return;
+
+              if (!parsed) {
+                // Corrupt or unparseable file: keep write lock and notify error rather than overwriting blindly.
+                set({
+                  ganttFileStatus: 'error',
+                  ganttFileError: '연결된 .gantt 파일을 파싱할 수 없습니다. 자동 저장이 보호를 위해 중지되었습니다.'
+                });
+                return;
+              }
+
+              // Empty room on server: seed from the .gantt file safely.
+              if (!roomInitializedOnServer) {
+                const fileMilestones = sortByGanttOrder(parsed.milestones);
+                let resolvedEpoch = serverEpoch;
+                runLocalYjsTransaction(() => {
+                  writeYMilestones(fileMilestones, 'replace');
+                  if (!resolvedEpoch) {
+                    resolvedEpoch = generateRoomEpoch();
+                    yMetaMap.set('roomEpoch', resolvedEpoch);
+                  }
+                });
+                const fileProject = mergePreservedProjectFields(parsed, latest.id, latest);
+                const entries = projectMetaEntries(fileProject);
+                ydoc.transact(() => {
+                  for (const key of PROJECT_META_KEYS) yMetaMap.set(key, entries[key]);
+                });
+                finishSyncedAdoption(fileMilestones, resolvedEpoch!, {
+                  skipGanttSave: true,
+                  syncFileInfo: { path: file.path, content: file.content, modifiedMs: file.modifiedMs }
+                });
+                return;
+              }
+
+              // Both disk file and server room have data: compare before adopting.
+              let resolvedEpoch = serverEpoch;
+              if (!resolvedEpoch) {
+                resolvedEpoch = generateRoomEpoch();
+                ydoc.transact(() => {
+                  yMetaMap.set('roomEpoch', resolvedEpoch!);
+                });
+              }
+
+              const serverMilestones = sortByGanttOrder(readYMilestones());
+              const serverMeta = readRemoteProjectMeta(latest.settings);
+              const fileProject = mergePreservedProjectFields(parsed, latest.id, latest);
+              const analysis = analyzeGanttServerConflict(fileProject, serverMilestones, serverMeta);
+
+              if (analysis.hasDifference) {
+                // Keep write lock active so .gantt is NEVER overwritten before the user chooses.
+                ganttAwaitingServerVerify.delete(latest.id);
+                ganttWriteLockedProjects.add(latest.id);
+                clearPendingGanttSave(latest.id);
+                set({
+                  ganttFileStatus: 'conflict',
+                  ganttFileError: '연결된 .gantt 파일과 서버 방의 내용이 다릅니다. 사용할 버전을 선택해주세요.',
+                  ganttSyncConflict: {
+                    projectId: latest.id,
+                    filePath: file.path,
+                    fileContent: file.content,
+                    fileHash: computeGanttContentHash(file.content),
+                    fileProject,
+                    serverMilestones,
+                    serverMeta,
+                    baseline: getGanttSyncBaseline(latest.id),
+                    reason: 'startup_mismatch',
+                    analysis
+                  }
+                });
+                return;
+              }
+
+              // Content matches: unlock and record baseline.
+              finishSyncedAdoption(serverMilestones, resolvedEpoch, {
+                skipGanttSave: true,
+                syncFileInfo: { path: file.path, content: file.content, modifiedMs: file.modifiedMs }
+              });
+            } catch (err: any) {
+              // File unreadable (e.g. missing): keep write lock to avoid accidental overwrite.
+              set({
+                ganttFileStatus: 'error',
+                ganttFileError: err?.message || '연결된 .gantt 파일을 읽을 수 없어 자동 저장을 중지했습니다.'
+              });
+            }
+          })();
+          return;
+        }
+
         const shouldSeedEmptyRoom =
           !currentProject.sync.syncedOnce && !roomInitializedOnServer && milestones.length > 0;
 
@@ -1239,42 +1554,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           });
         }
 
-        attachRoomPersistence(room, { reset: epochMismatch });
-
         const syncedMilestones = sortByGanttOrder(readYMilestones());
-        const remote = readRemoteProjectMeta(currentProject.settings);
-        const baseMembers = remote?.members ?? currentProject.members;
-        const nextMembers = ensureMemberForProfile(baseMembers, userProfile, currentProject.id);
-        const nextProject: ProjectData = {
-          ...currentProject,
-          ...(remote ?? {}),
-          members: nextMembers,
-          milestones: syncedMilestones,
-          sync: { ...currentProject.sync, syncedOnce: true, roomEpoch: resolvedEpoch }
-        };
-
-        if (simulationMode) {
-          const reconciled = reconcileSimulatedMilestones(milestones, baselineMilestones, syncedMilestones);
-          const simBounds = computeProjectBounds(reconciled, nextProject);
-          persistProjectState(get, set, nextProject, {
-            milestones: reconciled,
-            baselineMilestones: syncedMilestones,
-            timelineStartStr: simBounds.startDate,
-            totalDays: simBounds.totalDays
-          });
-          return;
-        }
-
-        const bounds = computeProjectBounds(syncedMilestones, nextProject);
-        const selectionPatch: Partial<MilestoneStoreState> = syncedMilestones.some(m => m.id === selectedId)
-          ? {}
-          : { selectedId: null };
-        persistProjectState(get, set, nextProject, {
-          ...selectionPatch,
-          milestones: syncedMilestones,
-          timelineStartStr: bounds.startDate,
-          totalDays: bounds.totalDays
-        });
+        finishSyncedAdoption(syncedMilestones, resolvedEpoch);
       });
 
       // Server explicitly deleted the open room: keep the user's local copy without recreating the room on the server.
@@ -1318,7 +1599,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       });
 
       window.addEventListener('beforeunload', () => {
-        void flushPendingGanttSave(set);
+        void flushPendingGanttSave(set, get);
       });
 
       // Subscribe to Sync connection status
@@ -1477,19 +1758,47 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
   },
 
-  setProjectServer: (serverId: string) => {
-    const { currentProject, milestones } = get();
+  setProjectServer: (serverId: string, options?: { deletePreviousLocalRoom?: boolean }) => {
+    const { currentProject, milestones, serverBookmarks } = get();
     if (!currentProject?.sync || currentProject.sync.serverId === serverId) return;
+    const prevServerId = currentProject.sync.serverId;
     const room = currentProject.sync.room;
+
+    // Notify local server when disconnecting so MCP can warn about stale room data, or delete room if requested.
+    if (prevServerId === LOCAL_SERVER_ID && serverId !== LOCAL_SERVER_ID) {
+      const localSrv = resolveServer(LOCAL_SERVER_ID, serverBookmarks, localServerToken(get));
+      if (localSrv) {
+        if (options?.deletePreviousLocalRoom) {
+          void deleteServerProject(localSrv.url, localSrv.token, room).catch(() => {});
+        } else {
+          const linkedPath = getProjectGanttPath(currentProject.id);
+          if (linkedPath) {
+            void reportServerRoomFileLink(localSrv.url, localSrv.token, room, {
+              ganttPath: linkedPath,
+              appConnected: false
+            });
+          }
+        }
+      }
+    }
+
     // Clear the previous server's IndexedDB updates so old Y.Doc lineage cannot pollute the target room.
     deactivateRoom();
     void clearRoomCache(room);
+    const hasLinkedFile = Boolean(isTauri() && getProjectGanttPath(currentProject.id));
+    if (serverId !== NONE_SERVER_ID && hasLinkedFile) {
+      ganttAwaitingServerVerify.add(currentProject.id);
+      clearPendingGanttSave(currentProject.id);
+    } else {
+      ganttAwaitingServerVerify.delete(currentProject.id);
+    }
+    ganttWriteLockedProjects.delete(currentProject.id);
     const updated: ProjectData = {
       ...currentProject,
       milestones,
       sync: { serverId, room, syncedOnce: false }
     };
-    persistProjectState(get, set, updated);
+    persistProjectState(get, set, updated, { ganttSyncConflict: null }, { saveGantt: serverId === NONE_SERVER_ID });
     if (serverId === NONE_SERVER_ID) set({ isSyncConnected: false });
     connectProjectRoom(get, updated);
     if (serverId === NONE_SERVER_ID && milestones.length > 0) {
@@ -1501,6 +1810,277 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       } finally {
         isApplyingGanttFile = false;
       }
+    }
+  },
+
+  dismissGanttConflict: () => {
+    set({ ganttSyncConflict: null });
+  },
+
+  resolveGanttConflict: async (mode, mergeChoices) => {
+    const conflict = get().ganttSyncConflict;
+    const { currentProject, serverBookmarks, userProfile } = get();
+    if (!conflict || !currentProject || currentProject.id !== conflict.projectId) {
+      return { ok: false, message: '해결할 동기화 충돌이 없습니다.' };
+    }
+
+    const link = currentProject.sync;
+    const server = link && link.serverId !== NONE_SERVER_ID
+      ? resolveServer(link.serverId, serverBookmarks, localServerToken(get))
+      : null;
+
+    let backupPath: string | null = null;
+    try {
+      if (mode === 'use_file') {
+        const fileProject = conflict.fileProject;
+        const nextMilestones = sortByGanttOrder(fileProject.milestones);
+        let newEpoch = generateRoomEpoch();
+
+        if (server && link) {
+          try {
+            const replaced = await replaceServerRoomSnapshot(server.url, server.token, link.room, {
+              milestones: nextMilestones,
+              meta: projectMetaEntries(fileProject),
+              ganttFileLink: {
+                ganttPath: conflict.filePath,
+                contentHash: conflict.fileHash,
+                syncedAt: new Date().toISOString()
+              }
+            });
+            newEpoch = replaced.roomEpoch;
+          } catch {
+            // Fallback for servers that do not yet expose /api/room/replace (e.g. older remote servers)
+            runLocalYjsTransaction(() => {
+              writeYMilestones(nextMilestones, 'replace');
+              const entries = projectMetaEntries(fileProject);
+              for (const key of PROJECT_META_KEYS) yMetaMap.set(key, entries[key]);
+              yMetaMap.set('roomEpoch', newEpoch);
+            });
+          }
+          await clearRoomCache(link.room);
+        } else {
+          runLocalYjsTransaction(() => {
+            writeYMilestones(nextMilestones, 'replace');
+          });
+        }
+
+        const nextMembers = ensureMemberForProfile(fileProject.members, userProfile, fileProject.id);
+        const nextProject: ProjectData = {
+          ...fileProject,
+          members: nextMembers,
+          milestones: nextMilestones,
+          ...(link ? { sync: { ...link, syncedOnce: true, roomEpoch: newEpoch } } : {})
+        };
+        ganttWriteLockedProjects.delete(nextProject.id);
+        const fileStat = await readGanttFile(conflict.filePath).catch(() => null);
+        recordGanttBaselineAndNotifyServer(
+          get,
+          nextProject,
+          conflict.filePath,
+          fileStat?.content ?? conflict.fileContent,
+          fileStat?.modifiedMs ?? Date.now()
+        );
+        const bounds = computeProjectBounds(nextMilestones, nextProject);
+        persistProjectState(
+          get,
+          set,
+          nextProject,
+          {
+            milestones: nextMilestones,
+            timelineStartStr: bounds.startDate,
+            totalDays: bounds.totalDays,
+            ganttSyncConflict: null,
+            ganttFileStatus: 'saved',
+            ganttFileError: null
+          },
+          { saveGantt: false }
+        );
+        if (server && link) connectProjectRoom(get, nextProject);
+        void get().refreshPlanDocs();
+        return { ok: true, message: '.gantt 파일 내용으로 서버 방을 교체했습니다.' };
+      }
+
+      if (mode === 'use_server') {
+        backupPath = await backupGanttFile(conflict.projectId, conflict.filePath, 'before-server-overwrite');
+        const nextMilestones = sortByGanttOrder(conflict.serverMilestones);
+        const baseMembers = conflict.serverMeta?.members ?? currentProject.members;
+        const nextMembers = ensureMemberForProfile(baseMembers, userProfile, currentProject.id);
+        const nextProject: ProjectData = {
+          ...currentProject,
+          ...(conflict.serverMeta ?? {}),
+          members: nextMembers,
+          milestones: nextMilestones,
+          ...(link ? { sync: { ...link, syncedOnce: true } } : {}),
+          updatedAt: getTodayStr()
+        };
+        const content = serializeProjectForGanttFile(nextProject);
+        const modifiedMs = await writeGanttFile(conflict.filePath, content);
+        ganttWriteLockedProjects.delete(nextProject.id);
+        recordGanttBaselineAndNotifyServer(get, nextProject, conflict.filePath, content, modifiedMs);
+        const bounds = computeProjectBounds(nextMilestones, nextProject);
+        persistProjectState(
+          get,
+          set,
+          nextProject,
+          {
+            milestones: nextMilestones,
+            timelineStartStr: bounds.startDate,
+            totalDays: bounds.totalDays,
+            ganttSyncConflict: null,
+            ganttFileStatus: 'saved',
+            ganttFileError: null
+          },
+          { saveGantt: false }
+        );
+        void get().refreshPlanDocs();
+        return {
+          ok: true,
+          message: backupPath
+            ? `기존 .gantt를 자동 백업한 뒤 서버 내용으로 저장했습니다.`
+            : '서버 내용으로 .gantt 파일을 저장했습니다.',
+          backupPath
+        };
+      }
+
+      // mode === 'merge'
+      backupPath = await backupGanttFile(conflict.projectId, conflict.filePath, 'before-merge');
+      const mergedMilestones = buildMergedMilestones(
+        conflict.fileProject.milestones,
+        conflict.serverMilestones,
+        conflict.analysis,
+        mergeChoices || {}
+      );
+      const nextMembers = ensureMemberForProfile(conflict.fileProject.members, userProfile, conflict.fileProject.id);
+      const mergedProjectBase: ProjectData = {
+        ...conflict.fileProject,
+        members: nextMembers,
+        milestones: mergedMilestones,
+        updatedAt: getTodayStr()
+      };
+      const content = serializeProjectForGanttFile(mergedProjectBase);
+      const contentHash = computeGanttContentHash(content);
+      let newEpoch = generateRoomEpoch();
+
+      if (server && link) {
+        try {
+          const replaced = await replaceServerRoomSnapshot(server.url, server.token, link.room, {
+            milestones: mergedMilestones,
+            meta: projectMetaEntries(mergedProjectBase),
+            ganttFileLink: {
+              ganttPath: conflict.filePath,
+              contentHash,
+              syncedAt: new Date().toISOString()
+            }
+          });
+          newEpoch = replaced.roomEpoch;
+        } catch {
+          runLocalYjsTransaction(() => {
+            writeYMilestones(mergedMilestones, 'replace');
+            const entries = projectMetaEntries(mergedProjectBase);
+            for (const key of PROJECT_META_KEYS) yMetaMap.set(key, entries[key]);
+            yMetaMap.set('roomEpoch', newEpoch);
+          });
+        }
+        await clearRoomCache(link.room);
+      } else {
+        runLocalYjsTransaction(() => {
+          writeYMilestones(mergedMilestones, 'replace');
+        });
+      }
+
+      const modifiedMs = await writeGanttFile(conflict.filePath, content);
+      const nextProject: ProjectData = {
+        ...mergedProjectBase,
+        ...(link ? { sync: { ...link, syncedOnce: true, roomEpoch: newEpoch } } : {})
+      };
+      ganttWriteLockedProjects.delete(nextProject.id);
+      recordGanttBaselineAndNotifyServer(get, nextProject, conflict.filePath, content, modifiedMs);
+      const bounds = computeProjectBounds(mergedMilestones, nextProject);
+      persistProjectState(
+        get,
+        set,
+        nextProject,
+        {
+          milestones: mergedMilestones,
+          timelineStartStr: bounds.startDate,
+          totalDays: bounds.totalDays,
+          ganttSyncConflict: null,
+          ganttFileStatus: 'saved',
+          ganttFileError: null
+        },
+        { saveGantt: false }
+      );
+      if (server && link) connectProjectRoom(get, nextProject);
+      void get().refreshPlanDocs();
+      return {
+        ok: true,
+        message: `병합 결과(${mergedMilestones.length}개)를 .gantt 파일과 서버 방에 모두 반영했습니다.`,
+        backupPath
+      };
+    } catch (err: any) {
+      return { ok: false, message: err?.message || '동기화 충돌 해결 중 오류가 발생했습니다.', backupPath };
+    }
+  },
+
+  reseedServerFromGantt: async () => {
+    const { currentProject, serverBookmarks, userProfile } = get();
+    if (!currentProject) return { ok: false, message: '열려 있는 프로젝트가 없습니다.' };
+    const link = currentProject.sync;
+    if (!link || link.serverId === NONE_SERVER_ID) {
+      return { ok: false, message: '연결된 서버가 없습니다.' };
+    }
+    const filePath = getProjectGanttPath(currentProject.id);
+    if (!filePath || !isTauri()) {
+      return { ok: false, message: '연결된 .gantt 파일이 없습니다.' };
+    }
+    const server = resolveServer(link.serverId, serverBookmarks, localServerToken(get));
+    if (!server) return { ok: false, message: '서버 연결 정보를 찾을 수 없습니다.' };
+
+    try {
+      const file = await readGanttFile(filePath);
+      const parsed = parseGanttFileContent(file.content);
+      if (!parsed) return { ok: false, message: '.gantt 파일 형식이 올바르지 않습니다.' };
+      const fileProject = mergePreservedProjectFields(parsed, currentProject.id, currentProject);
+      const nextMilestones = sortByGanttOrder(fileProject.milestones);
+      const contentHash = computeGanttContentHash(file.content);
+      const replaced = await replaceServerRoomSnapshot(server.url, server.token, link.room, {
+        milestones: nextMilestones,
+        meta: projectMetaEntries(fileProject),
+        ganttFileLink: {
+          ganttPath: file.path,
+          contentHash,
+          syncedAt: new Date().toISOString()
+        }
+      });
+      await clearRoomCache(link.room);
+      const nextMembers = ensureMemberForProfile(fileProject.members, userProfile, fileProject.id);
+      const nextProject: ProjectData = {
+        ...fileProject,
+        members: nextMembers,
+        milestones: nextMilestones,
+        sync: { ...link, syncedOnce: true, roomEpoch: replaced.roomEpoch }
+      };
+      ganttWriteLockedProjects.delete(nextProject.id);
+      recordGanttBaselineAndNotifyServer(get, nextProject, file.path, file.content, file.modifiedMs);
+      const bounds = computeProjectBounds(nextMilestones, nextProject);
+      persistProjectState(
+        get,
+        set,
+        nextProject,
+        {
+          milestones: nextMilestones,
+          timelineStartStr: bounds.startDate,
+          totalDays: bounds.totalDays,
+          ganttSyncConflict: null,
+          ganttFileStatus: 'saved',
+          ganttFileError: null
+        },
+        { saveGantt: false }
+      );
+      connectProjectRoom(get, nextProject);
+      return { ok: true, message: `서버 방('${link.room}')을 .gantt 파일(${nextMilestones.length}개)로 다시 채웠습니다.` };
+    } catch (err: any) {
+      return { ok: false, message: err?.message || '서버 방 재동기화에 실패했습니다.' };
     }
   },
 
@@ -1641,6 +2221,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
     applyProjectToWorkspace(get, set, target);
 
+    // Reload the linked .gantt file from disk for non-remote projects so offline/local sessions
+    // immediately see the latest git-pulled file; if a sync server connects, onRoomSynced still verifies both.
     if (isTauri() && !isRemoteSyncServer(target.sync) && getProjectGanttPath(projectId)) {
       void get().reloadLinkedGanttFile(projectId);
     }
@@ -1717,7 +2299,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         updatedAt: getTodayStr()
       };
       persistProjectState(get, set, updated, {}, { updateCurrentProject: false });
-      void flushPendingGanttSave(set);
+      void flushPendingGanttSave(set, get);
     }
 
     setActiveEditingMilestone(null);
@@ -1760,7 +2342,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
           const modifiedMs = await writeGanttFile(filePath, jsonStr);
           lastKnownGanttState.set(normalizeGanttPathKey(filePath), {
             content: jsonStr,
-            modifiedMs
+            modifiedMs,
+            hash: computeGanttContentHash(jsonStr)
           });
         }
         return;
@@ -1829,7 +2412,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       const updatedPaths = setProjectGanttPath(projectData.id, file.path);
       lastKnownGanttState.set(normalizeGanttPathKey(file.path), {
         content: file.content,
-        modifiedMs: file.modifiedMs
+        modifiedMs: file.modifiedMs,
+        hash: computeGanttContentHash(file.content)
       });
 
       const exists = projects.some(p => p.id === projectData.id);
@@ -1867,7 +2451,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         const updatedProject = mergePreservedProjectFields(parsed, currentProject.id, currentProject);
         lastKnownGanttState.set(normalizeGanttPathKey(file.path), {
           content: file.content,
-          modifiedMs: file.modifiedMs
+          modifiedMs: file.modifiedMs,
+          hash: computeGanttContentHash(file.content)
         });
         persistProjectState(get, set, updatedProject, { ganttFilePaths: updatedPaths }, { saveGantt: false });
         applyProjectToWorkspace(get, set, updatedProject);
@@ -1889,7 +2474,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     set({ ganttFilePaths: updatedPaths, ganttFileStatus: 'saving', ganttFileError: null });
     try {
       const modifiedMs = await writeGanttFile(filePath, content);
-      lastKnownGanttState.set(normalizeGanttPathKey(filePath), { content, modifiedMs });
+      recordGanttBaselineAndNotifyServer(get, snapshot, filePath, content, modifiedMs);
       persistProjectState(
         get,
         set,
@@ -1906,14 +2491,23 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   unlinkProjectGanttFile: () => {
-    const { currentProject } = get();
+    const { currentProject, serverBookmarks } = get();
     if (!currentProject) return;
     clearPendingGanttSave(currentProject.id);
+    ganttWriteLockedProjects.delete(currentProject.id);
+    setGanttSyncBaseline(currentProject.id, null);
+    if (currentProject.sync?.serverId === LOCAL_SERVER_ID) {
+      const localSrv = resolveServer(LOCAL_SERVER_ID, serverBookmarks, localServerToken(get));
+      if (localSrv) {
+        void reportServerRoomFileLink(localSrv.url, localSrv.token, currentProject.sync.room, { clear: true });
+      }
+    }
     const updatedPaths = setProjectGanttPath(currentProject.id, null);
     set({
       ganttFilePaths: updatedPaths,
       ganttFileStatus: 'idle',
-      ganttFileError: null
+      ganttFileError: null,
+      ganttSyncConflict: null
     });
   },
 
@@ -1933,7 +2527,11 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
       }
 
       const key = normalizeGanttPathKey(file.path);
-      lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
+      lastKnownGanttState.set(key, {
+        content: file.content,
+        modifiedMs: file.modifiedMs,
+        hash: computeGanttContentHash(file.content)
+      });
 
       const existingProject =
         get().projects.find(p => p.id === targetId) ??
@@ -1963,9 +2561,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   },
 
   refreshLinkedGanttIfChanged: async () => {
-    const { currentProject, simulationMode } = get();
+    const { currentProject, simulationMode, ganttSyncConflict } = get();
     if (!currentProject || simulationMode || !isTauri()) return;
-    if (isRemoteSyncServer(currentProject.sync)) return;
+    if (ganttSyncConflict?.projectId === currentProject.id) return;
     if (pendingGanttSave && pendingGanttSave.projectId === currentProject.id) return;
 
     const filePath = getProjectGanttPath(currentProject.id);
@@ -1974,22 +2572,70 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     try {
       const file = await readGanttFile(filePath);
       const key = normalizeGanttPathKey(file.path);
+      const fileHash = computeGanttContentHash(file.content);
       const lastKnown = lastKnownGanttState.get(key);
-      if (lastKnown && file.modifiedMs <= lastKnown.modifiedMs && file.content === lastKnown.content) {
+      const baseline = getGanttSyncBaseline(currentProject.id);
+
+      if (lastKnown && file.modifiedMs <= lastKnown.modifiedMs && lastKnown.hash === fileHash) {
         return;
       }
-      if (lastKnown && file.content === lastKnown.content) {
-        lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
+      if (lastKnown && lastKnown.hash === fileHash) {
+        lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs, hash: fileHash });
+        return;
+      }
+      if (!lastKnown && baseline && baseline.contentHash === fileHash) {
+        lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs, hash: fileHash });
         return;
       }
 
       const parsed = parseGanttFileContent(file.content);
       if (!parsed) return;
 
-      lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs });
-      const updatedProject = mergePreservedProjectFields(parsed, currentProject.id, currentProject);
-      persistProjectState(get, set, updatedProject, {}, { saveGantt: false });
-      applyProjectToWorkspace(get, set, updatedProject);
+      const fileProject = mergePreservedProjectFields(parsed, currentProject.id, currentProject);
+      const isActivelySyncedWithServer = Boolean(
+        currentProject.sync &&
+        currentProject.sync.serverId !== NONE_SERVER_ID &&
+        (get().isSyncConnected || currentProject.sync.syncedOnce)
+      );
+
+      if (isActivelySyncedWithServer) {
+        const currentMilestones = sortByGanttOrder(get().milestones);
+        const analysis = analyzeGanttServerConflict(fileProject, currentMilestones, currentProject);
+        if (analysis.hasDifference) {
+          ganttWriteLockedProjects.add(currentProject.id);
+          clearPendingGanttSave(currentProject.id);
+          set({
+            ganttFileStatus: 'conflict',
+            ganttFileError: '외부에서 .gantt 파일이 변경되었습니다. 사용할 버전을 선택해주세요.',
+            ganttSyncConflict: {
+              projectId: currentProject.id,
+              filePath: file.path,
+              fileContent: file.content,
+              fileHash,
+              fileProject,
+              serverMilestones: currentMilestones,
+              serverMeta: readRemoteProjectMeta(currentProject.settings),
+              baseline,
+              reason: 'external_change',
+              analysis
+            }
+          });
+          return;
+        }
+        recordGanttBaselineAndNotifyServer(get, currentProject, file.path, file.content, file.modifiedMs);
+        return;
+      }
+
+      // Offline-only (NONE_SERVER_ID) project: reload cleanly from disk.
+      lastKnownGanttState.set(key, { content: file.content, modifiedMs: file.modifiedMs, hash: fileHash });
+      setGanttSyncBaseline(currentProject.id, {
+        filePath: file.path,
+        contentHash: fileHash,
+        syncedAt: new Date().toISOString(),
+        milestoneCount: fileProject.milestones.length
+      });
+      persistProjectState(get, set, fileProject, {}, { saveGantt: false });
+      applyProjectToWorkspace(get, set, fileProject);
     } catch {
       // Ignore transient focus read errors
     }
@@ -1998,6 +2644,9 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   saveLinkedGanttFileNow: async () => {
     const { currentProject, milestones } = get();
     if (!currentProject || !isTauri()) return { success: false, message: '연결된 프로젝트가 없습니다.' };
+    if (isGanttWriteLocked(currentProject.id, get)) {
+      return { success: false, message: '동기화 충돌을 먼저 해결해야 간트 파일을 저장할 수 있습니다.' };
+    }
     const filePath = getProjectGanttPath(currentProject.id);
     if (!filePath) return { success: false, message: '연결된 간트 파일이 없습니다.' };
 
@@ -2008,10 +2657,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     };
     const content = serializeProjectForGanttFile(snapshot);
     clearPendingGanttSave(currentProject.id);
-    pendingGanttSave = { projectId: currentProject.id, filePath, content };
+    pendingGanttSave = { projectId: currentProject.id, filePath, content, milestoneCount: milestones.length };
     lastKnownGanttState.delete(normalizeGanttPathKey(filePath));
     set({ ganttFileStatus: 'saving', ganttFileError: null });
-    return flushPendingGanttSave(set);
+    return flushPendingGanttSave(set, get);
   },
 
   addTeamMember: (member: TeamMember) => {
@@ -2301,7 +2950,12 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
     }
   },
 
-  updateMilestone: (id: string, partial: Partial<Milestone>, triggerCascade = false) => {
+  updateMilestone: (
+    id: string,
+    partial: Partial<Milestone>,
+    triggerCascade = false,
+    options?: { touchUpdatedAt?: boolean }
+  ) => {
     const { milestones } = get();
     const target = milestones.find(m => m.id === id);
     if (!target) return;
@@ -2313,7 +2967,10 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
 
     const resolvedOwners = resolveOwnersPatch(target, partial);
     const normalizedPartial = resolvedOwners ? { ...partial, ...resolvedOwners } : partial;
-    const rawUpdated = { ...target, ...partial, updatedAt: new Date().toISOString() };
+    const touchUpdatedAt = options?.touchUpdatedAt !== false;
+    const rawUpdated = touchUpdatedAt
+      ? { ...target, ...partial, updatedAt: new Date().toISOString() }
+      : { ...target, ...partial };
     const updated = resolvedOwners ? applyOwnersFields(rawUpdated, resolvedOwners) : rawUpdated;
     const newMilestones = milestones.map(m => (m.id === id ? updated : m));
 
@@ -2363,7 +3020,8 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         ? m.predecessors.map(p => (p === oldId ? trimmed : p))
         : m.predecessors;
       if (m.id === oldId) {
-        return { ...m, id: trimmed, predecessors: nextPreds, updatedAt: now };
+        const prevIds = Array.from(new Set([...(m.previousIds || []), oldId])).filter(pid => pid !== trimmed);
+        return { ...m, id: trimmed, ...(prevIds.length > 0 ? { previousIds: prevIds } : {}), predecessors: nextPreds, updatedAt: now };
       }
       return nextPreds !== m.predecessors ? { ...m, predecessors: nextPreds, updatedAt: now } : m;
     });
@@ -3502,6 +4160,7 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
   refreshPlanDocs: async (milestoneIds?: string[]) => {
     const { currentProject, userProfile, simulationMode } = get();
     if (!currentProject || simulationMode) return;
+    if (isGanttWriteLocked(currentProject.id, get) || ganttAwaitingServerVerify.has(currentProject.id)) return;
     const repoRoot = getPlanRepoRoot(currentProject.id);
     if (!repoRoot) return;
     const author = userProfile
@@ -3538,7 +4197,14 @@ export const useMilestoneStore = create<MilestoneStoreState>((set, get) => ({
         linksChanged = true;
         return refresh.link;
       });
-      if (linksChanged) get().updateMilestone(milestone.id, { planDocs: nextLinks, planDoc: undefined });
+      if (linksChanged) {
+        get().updateMilestone(
+          milestone.id,
+          { planDocs: nextLinks, planDoc: undefined },
+          false,
+          { touchUpdatedAt: false }
+        );
+      }
     }
   }
 }));

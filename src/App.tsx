@@ -14,6 +14,7 @@ import { AddMilestoneModal } from './components/modal/AddMilestoneModal';
 import { ProjectSettingsModal } from './components/modal/ProjectSettingsModal';
 import { IntegrationsModal } from './components/integrations/IntegrationsModal';
 import { UpdateModal } from './components/updater/UpdateModal';
+import { GanttConflictModal } from './components/modal/GanttConflictModal';
 import { isTauri } from '@tauri-apps/api/core';
 import { generateSyncApiToken, getSyncServerStatus, isValidSyncApiToken, startBundledSyncServer } from './services/syncServer';
 
@@ -126,6 +127,7 @@ export const App: React.FC = () => {
           onClose={() => setIsProjectSettingsOpen(false)}
         />
         <IntegrationsModal />
+        <GanttConflictModal />
       </div>
     );
   };
